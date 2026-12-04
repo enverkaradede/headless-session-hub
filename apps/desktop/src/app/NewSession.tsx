@@ -5,15 +5,18 @@ import { ChevronDown, FolderOpen, Lock, Rocket, ShieldAlert } from "lucide-react
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { leadingCommand, type CatalogSource } from "../lib/commands";
-import { environmentKey, projectForCwd, projectsOf } from "../lib/environments";
+import { environmentKey, isAllowedDirectory, projectForCwd, projectsOf } from "../lib/environments";
 import { PERMISSION_MODES } from "../lib/format";
+import { WIDE_PAGE_MIN_AREA, formPageWidth } from "../lib/layout";
 import { LOCAL, rpc } from "../lib/ipc";
 import { ModelPicker } from "../ui/ModelPicker";
 import { hub, useHub } from "../lib/store";
 import { EnvironmentDot } from "../ui/EnvironmentChip";
 import { Button, Card, Input, Row, SectionHeader, Segmented, Select, TextArea } from "../ui/kit";
 import { useToasts } from "../ui/toasts";
+import { useElementWidth } from "../ui/useElementWidth";
 import { CommandPalette, useCommandPalette } from "./CommandPalette";
+import { NewSessionContext } from "./NewSessionContext";
 
 /** A skill picked from the `/` menu belongs to one device and profile; the session must start there. */
 interface SkillLock {
@@ -40,6 +43,9 @@ function splitList(value: string): string[] {
     .filter(Boolean);
 }
 
+/** The page widens on a soft spring when the context panel has room beside the form. */
+const PAGE_SPRING = { type: "spring", stiffness: 380, damping: 38 } as const;
+
 export function NewSession() {
   const devices = useHub((state) => state.devices);
   const peers = useHub((state) => state.peers);
@@ -49,6 +55,8 @@ export function NewSession() {
     return [{ value: LOCAL, label: devices[LOCAL]?.info?.hostname ? `${devices[LOCAL].info.hostname} (bu cihaz)` : "Bu cihaz" }, ...remote];
   }, [devices, peers]);
 
+  const [area, areaWidth] = useElementWidth<HTMLDivElement>();
+  const wide = areaWidth >= WIDE_PAGE_MIN_AREA;
   const [device, setDevice] = useState(LOCAL);
   const [settings, setSettings] = useState<EngineSettings | null>(null);
   const [profileId, setProfileId] = useState("");
@@ -90,7 +98,7 @@ export function NewSession() {
         setProfileId(locked && locked.device === device ? locked.profileId : next.defaultProfileId);
         setPermissionMode(next.defaultPermissionMode);
         setModel(next.defaultModel ?? "");
-        setCwd((current) => (current && next.allowedDirectories.some((dir) => current.startsWith(dir)) ? current : (next.allowedDirectories[0] ?? "")));
+        setCwd((current) => (current && isAllowedDirectory(current, next.allowedDirectories) ? current : (next.allowedDirectories[0] ?? "")));
       })
       .catch((err: unknown) => push("error", err instanceof Error ? err.message : "Ayarlar okunamadı"));
   }, [device, push]);
@@ -160,7 +168,7 @@ export function NewSession() {
   const chosenEnvironment = projectEnvironments.find((item) => item.name === environment) ?? null;
   const projectOptions = [...projects.map((item) => ({ value: item.id, label: item.name })), { value: "", label: "Diğer dizin" }];
 
-  const outsideAllowlist = settings !== null && cwd !== "" && !settings.allowedDirectories.some((dir) => cwd === dir || cwd.startsWith(`${dir}/`) || cwd.startsWith(`${dir}\\`));
+  const outsideAllowlist = settings !== null && cwd !== "" && !isAllowedDirectory(cwd, settings.allowedDirectories);
 
   const allowDirectory = async () => {
     if (!settings) return;
@@ -207,171 +215,188 @@ export function NewSession() {
   const ready = settings !== null && cwd !== "" && prompt.trim() !== "" && !outsideAllowlist;
 
   return (
-    <div className="scroll-quiet h-full overflow-y-auto">
+    <div ref={area} className="scroll-quiet h-full overflow-y-auto">
       <div data-tauri-drag-region className="sticky top-0 z-20 h-[54px]" />
-      <div className="mx-auto max-w-[760px] px-10 pb-16">
+      <motion.div className="mx-auto px-10 pb-16" initial={false} animate={{ maxWidth: formPageWidth(areaWidth, true) }} transition={PAGE_SPRING}>
         <SectionHeader title="Yeni oturum" subtitle="Claude Code'u arka planda başlat; soru ya da izin gerektiğinde burada seni bekler." />
-        <div className="space-y-4">
-          <Card>
-            <div className="space-y-4">
-              <div className="relative">
-                <TextArea
-                  ref={promptField}
-                  autoFocus
-                  rows={6}
-                  value={prompt}
-                  onChange={(event) => {
-                    setPrompt(event.target.value);
-                    palette.trackCaret(event);
-                  }}
-                  onSelect={palette.trackCaret}
-                  onKeyDown={(event) => {
-                    if (palette.handleKey(event)) return;
-                    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && ready) void start();
-                  }}
-                  placeholder="Claude ne yapsın? Örn: “Testleri çalıştır, kırılanları düzelt.” Komut ve skill'ler için / yaz."
-                  className="min-h-[140px] text-[14px]"
-                />
-                <CommandPalette controller={palette} placement="below" showProfile={showProfiles} footnote="Skill seçince oturum o cihazda başlar" />
+        {/* Wide windows: the form keeps its reading width and the folder's context sits beside it. */}
+        <div className="flex items-start gap-6">
+          <div className="min-w-0 flex-1 space-y-4">
+            <Card>
+              <div className="space-y-4">
+                <div className="relative">
+                  <TextArea
+                    ref={promptField}
+                    autoFocus
+                    rows={6}
+                    value={prompt}
+                    onChange={(event) => {
+                      setPrompt(event.target.value);
+                      palette.trackCaret(event);
+                    }}
+                    onSelect={palette.trackCaret}
+                    onKeyDown={(event) => {
+                      if (palette.handleKey(event)) return;
+                      if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && ready) void start();
+                    }}
+                    placeholder="Claude ne yapsın? Örn: “Testleri çalıştır, kırılanları düzelt.” Komut ve skill'ler için / yaz."
+                    className="min-h-[140px] text-[14px]"
+                  />
+                  <CommandPalette controller={palette} placement="below" showProfile={showProfiles} footnote="Skill seçince oturum o cihazda başlar" />
+                </div>
+                <div className="flex gap-2">
+                  <Input value={cwd} onChange={(event) => setCwd(event.target.value)} placeholder="Çalışma dizini" mono className="flex-1" />
+                  {device === LOCAL && (
+                    <Button icon={FolderOpen} onClick={() => void browse()} className="h-9">
+                      Seç
+                    </Button>
+                  )}
+                </div>
+                <AnimatePresence>
+                  {outsideAllowlist && (
+                    <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
+                      <div className="flex items-center gap-3 rounded-xl border border-beacon-400/30 bg-beacon-400/[0.08] p-3 text-[12.5px] text-beacon-200">
+                        <ShieldAlert className="size-4 shrink-0" />
+                        <span className="flex-1">Bu dizin izin verilen dizinler listesinde değil. Oturumlar yalnızca senin onayladığın dizinlerde başlar.</span>
+                        <Button size="sm" variant="ghost" onClick={() => void allowDirectory()}>
+                          Listeye ekle
+                        </Button>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
-              <div className="flex gap-2">
-                <Input value={cwd} onChange={(event) => setCwd(event.target.value)} placeholder="Çalışma dizini" mono className="flex-1" />
-                {device === LOCAL && (
-                  <Button icon={FolderOpen} onClick={() => void browse()} className="h-9">
-                    Seç
-                  </Button>
-                )}
-              </div>
-              <AnimatePresence>
-                {outsideAllowlist && (
-                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
-                    <div className="flex items-center gap-3 rounded-xl border border-beacon-400/30 bg-beacon-400/[0.08] p-3 text-[12.5px] text-beacon-200">
-                      <ShieldAlert className="size-4 shrink-0" />
-                      <span className="flex-1">Bu dizin izin verilen dizinler listesinde değil. Oturumlar yalnızca senin onayladığın dizinlerde başlar.</span>
-                      <Button size="sm" variant="ghost" onClick={() => void allowDirectory()}>
-                        Listeye ekle
+            </Card>
+
+            {projects.length > 0 && (
+              <Card>
+                <Row label="Proje" hint="Çalışma dizinini doldurur; ortamlar projeye göre gelir.">
+                  <Select
+                    label="Proje"
+                    value={project?.id ?? ""}
+                    options={projectOptions}
+                    onChange={(id) => {
+                      const picked = projects.find((item) => item.id === id);
+                      if (picked) setCwd(picked.directory);
+                    }}
+                    className="w-[260px]"
+                  />
+                </Row>
+                <AnimatePresence initial={false}>
+                  {projectEnvironments.length > 0 && (
+                    <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ type: "spring", stiffness: 500, damping: 38 }} className="overflow-hidden">
+                      <Row label="Ortam" hint={<EnvironmentHint name={environment} variables={chosenEnvironment?.variables ?? []} />}>
+                        <Segmented value={environment} options={[...projectEnvironments.map((item) => ({ value: item.name, label: item.name })), { value: "", label: "Yok" }]} onChange={setEnvironment} size="sm" />
+                      </Row>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </Card>
+            )}
+
+            <Card>
+              <AnimatePresence initial={false}>
+                {lock && (
+                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ type: "spring", stiffness: 500, damping: 38 }} className="overflow-hidden">
+                    <div className="mb-3 flex items-center gap-3 rounded-xl border border-beacon-400/25 bg-beacon-400/[0.07] px-3 py-2.5 text-[12.5px] text-beacon-200">
+                      <Lock className="size-4 shrink-0" />
+                      <span className="flex-1">
+                        <span className="font-mono text-beacon-300">/{lock.command}</span> skill'i <span className="font-medium text-ink-50">{lock.deviceLabel} · {lock.profileLabel}</span> üzerinde; oturum orada başlar.
+                      </span>
+                      <Button size="sm" variant="ghost" onClick={() => setLock(null)}>
+                        Kilidi aç
                       </Button>
                     </div>
                   </motion.div>
                 )}
               </AnimatePresence>
-            </div>
-          </Card>
-
-          {projects.length > 0 && (
-            <Card>
-              <Row label="Proje" hint="Çalışma dizinini doldurur; ortamlar projeye göre gelir.">
-                <Select
-                  label="Proje"
-                  value={project?.id ?? ""}
-                  options={projectOptions}
-                  onChange={(id) => {
-                    const picked = projects.find((item) => item.id === id);
-                    if (picked) setCwd(picked.directory);
-                  }}
-                  className="w-[260px]"
-                />
+              {operableDevices.length > 1 && (
+                <Row label="Cihaz" hint={lock ? "Seçtiğin skill bu cihazda olduğu için sabitlendi." : "Oturum seçtiğin cihazda, o cihazın Claude girişiyle çalışır."}>
+                  <Select label="Cihaz" value={device} options={operableDevices} onChange={setDevice} disabled={lock !== null} />
+                </Row>
+              )}
+              <Row label="Claude profili" hint={lock ? "Skill bu profilde tanımlı olduğu için sabitlendi." : "Hangi Claude Code girişiyle (CLAUDE_CONFIG_DIR) çalışacağı."}>
+                <Select label="Profil" value={profileId} options={(settings?.profiles ?? []).map((profile) => ({ value: profile.id, label: profile.name }))} onChange={setProfileId} disabled={lock !== null} />
               </Row>
+              <Row label="Ad" hint="Boş bırakırsan istemin ilk satırı kullanılır.">
+                <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="ör. Gece testleri" className="w-[260px]" />
+              </Row>
+              <Row label="Etiketler" hint="Virgülle ayır; listede filtrelemek ve webhook'larda ayırt etmek için.">
+                <Input value={labels} onChange={(event) => setLabels(event.target.value)} placeholder="ci, backend" className="w-[260px]" />
+              </Row>
+              <Row label="Model" hint="Varsayılanı Ayarlar → Davranış'tan değiştirebilirsin; oturum çalışırken de değişebilir.">
+                <ModelPicker value={model} onChange={setModel} />
+              </Row>
+              <Row label="Çalışma modu" hint={`${PERMISSION_MODES.find((option) => option.value === permissionMode)?.hint ?? ""} Session Hub izinleri gevşetmez.`}>
+                <Select label="Çalışma modu" value={permissionMode} options={PERMISSION_MODES} onChange={setPermissionMode} />
+              </Row>
+              <Row label="Cevap bekleme" hint="Soru ya da izin cevapsız kalırsa ne olsun.">
+                <div className="flex items-center gap-2">
+                  <Segmented value={waitMode} options={WAIT_MODES} onChange={setWaitMode} size="sm" />
+                  {(waitMode === "deny_after" || waitMode === "defer_after") && (
+                    <Input value={waitMinutes} onChange={(event) => setWaitMinutes(event.target.value.replace(/[^0-9]/g, ""))} className="h-7 w-16 text-center" aria-label="Dakika" />
+                  )}
+                </div>
+              </Row>
+            </Card>
+
+            <div>
+              <button type="button" onClick={() => setAdvanced((value) => !value)} className="flex items-center gap-1.5 px-1 text-[12.5px] text-ink-400 transition-colors hover:text-ink-50">
+                <motion.span animate={{ rotate: advanced ? 180 : 0 }}>
+                  <ChevronDown className="size-3.5" />
+                </motion.span>
+                Gelişmiş
+              </button>
               <AnimatePresence initial={false}>
-                {projectEnvironments.length > 0 && (
-                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ type: "spring", stiffness: 500, damping: 38 }} className="overflow-hidden">
-                    <Row label="Ortam" hint={<EnvironmentHint name={environment} variables={chosenEnvironment?.variables ?? []} />}>
-                      <Segmented value={environment} options={[...projectEnvironments.map((item) => ({ value: item.name, label: item.name })), { value: "", label: "Yok" }]} onChange={setEnvironment} size="sm" />
-                    </Row>
+                {advanced && (
+                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }} className="overflow-hidden">
+                    <Card className="mt-3">
+                      <Row label="En fazla adım" hint="Bu kadar turdan sonra durur.">
+                        <Input value={maxTurns} onChange={(event) => setMaxTurns(event.target.value.replace(/[^0-9]/g, ""))} placeholder="sınırsız" className="w-[120px]" />
+                      </Row>
+                      <Row label="Tahmini bütçe ($)" hint="Tahmini maliyet bu değeri aşınca durur. Abonelikte fatura değildir.">
+                        <Input value={maxBudget} onChange={(event) => setMaxBudget(event.target.value.replace(/[^0-9.]/g, ""))} placeholder="sınırsız" className="w-[120px]" />
+                      </Row>
+                      <Row label="İzinli araçlar" hint="Virgülle; örn. Read, Bash(npm test:*).">
+                        <Input value={allowedTools} onChange={(event) => setAllowedTools(event.target.value)} className="w-[280px]" mono />
+                      </Row>
+                      <Row label="Yasaklı araçlar" hint="Virgülle; bu araçlar hiç kullanılamaz.">
+                        <Input value={disallowedTools} onChange={(event) => setDisallowedTools(event.target.value)} className="w-[280px]" mono />
+                      </Row>
+                      <div className="border-t border-white/[0.05] pt-3.5">
+                        <div className="text-[13.5px] font-medium">Ek sistem istemi</div>
+                        <div className="mt-0.5 mb-2 text-[12.5px] text-ink-400">Claude Code'un kendi sistem isteminin sonuna eklenir.</div>
+                        <TextArea rows={3} value={systemPrompt} onChange={(event) => setSystemPrompt(event.target.value)} />
+                      </div>
+                    </Card>
                   </motion.div>
                 )}
               </AnimatePresence>
-            </Card>
-          )}
+            </div>
 
-          <Card>
-            <AnimatePresence initial={false}>
-              {lock && (
-                <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ type: "spring", stiffness: 500, damping: 38 }} className="overflow-hidden">
-                  <div className="mb-3 flex items-center gap-3 rounded-xl border border-beacon-400/25 bg-beacon-400/[0.07] px-3 py-2.5 text-[12.5px] text-beacon-200">
-                    <Lock className="size-4 shrink-0" />
-                    <span className="flex-1">
-                      <span className="font-mono text-beacon-300">/{lock.command}</span> skill'i <span className="font-medium text-ink-50">{lock.deviceLabel} · {lock.profileLabel}</span> üzerinde; oturum orada başlar.
-                    </span>
-                    <Button size="sm" variant="ghost" onClick={() => setLock(null)}>
-                      Kilidi aç
-                    </Button>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-            {operableDevices.length > 1 && (
-              <Row label="Cihaz" hint={lock ? "Seçtiğin skill bu cihazda olduğu için sabitlendi." : "Oturum seçtiğin cihazda, o cihazın Claude girişiyle çalışır."}>
-                <Select label="Cihaz" value={device} options={operableDevices} onChange={setDevice} disabled={lock !== null} />
-              </Row>
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <span className="text-[11.5px] text-ink-500">⌘/Ctrl + Enter</span>
+              <Button variant="primary" size="lg" icon={Rocket} loading={starting} disabled={!ready} onClick={() => void start()}>
+                Başlat
+              </Button>
+            </div>
+          </div>
+          <AnimatePresence initial={false}>
+            {wide && (
+              <motion.div
+                key="context"
+                initial={{ opacity: 0, x: 24 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 24 }}
+                transition={PAGE_SPRING}
+                className="sticky top-[66px] w-[340px] shrink-0"
+              >
+                <NewSessionContext device={device} cwd={cwd} project={project} environment={chosenEnvironment} allowed={!outsideAllowlist} onAllow={() => void allowDirectory()} />
+              </motion.div>
             )}
-            <Row label="Claude profili" hint={lock ? "Skill bu profilde tanımlı olduğu için sabitlendi." : "Hangi Claude Code girişiyle (CLAUDE_CONFIG_DIR) çalışacağı."}>
-              <Select label="Profil" value={profileId} options={(settings?.profiles ?? []).map((profile) => ({ value: profile.id, label: profile.name }))} onChange={setProfileId} disabled={lock !== null} />
-            </Row>
-            <Row label="Ad" hint="Boş bırakırsan istemin ilk satırı kullanılır.">
-              <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="ör. Gece testleri" className="w-[260px]" />
-            </Row>
-            <Row label="Etiketler" hint="Virgülle ayır; listede filtrelemek ve webhook'larda ayırt etmek için.">
-              <Input value={labels} onChange={(event) => setLabels(event.target.value)} placeholder="ci, backend" className="w-[260px]" />
-            </Row>
-            <Row label="Model" hint="Varsayılanı Ayarlar → Davranış'tan değiştirebilirsin; oturum çalışırken de değişebilir.">
-              <ModelPicker value={model} onChange={setModel} />
-            </Row>
-            <Row label="Çalışma modu" hint={`${PERMISSION_MODES.find((option) => option.value === permissionMode)?.hint ?? ""} Session Hub izinleri gevşetmez.`}>
-              <Select label="Çalışma modu" value={permissionMode} options={PERMISSION_MODES} onChange={setPermissionMode} />
-            </Row>
-            <Row label="Cevap bekleme" hint="Soru ya da izin cevapsız kalırsa ne olsun.">
-              <div className="flex items-center gap-2">
-                <Segmented value={waitMode} options={WAIT_MODES} onChange={setWaitMode} size="sm" />
-                {(waitMode === "deny_after" || waitMode === "defer_after") && (
-                  <Input value={waitMinutes} onChange={(event) => setWaitMinutes(event.target.value.replace(/[^0-9]/g, ""))} className="h-7 w-16 text-center" aria-label="Dakika" />
-                )}
-              </div>
-            </Row>
-          </Card>
-
-          <div>
-            <button type="button" onClick={() => setAdvanced((value) => !value)} className="flex items-center gap-1.5 px-1 text-[12.5px] text-ink-400 transition-colors hover:text-ink-50">
-              <motion.span animate={{ rotate: advanced ? 180 : 0 }}>
-                <ChevronDown className="size-3.5" />
-              </motion.span>
-              Gelişmiş
-            </button>
-            <AnimatePresence initial={false}>
-              {advanced && (
-                <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }} className="overflow-hidden">
-                  <Card className="mt-3">
-                    <Row label="En fazla adım" hint="Bu kadar turdan sonra durur.">
-                      <Input value={maxTurns} onChange={(event) => setMaxTurns(event.target.value.replace(/[^0-9]/g, ""))} placeholder="sınırsız" className="w-[120px]" />
-                    </Row>
-                    <Row label="Tahmini bütçe ($)" hint="Tahmini maliyet bu değeri aşınca durur. Abonelikte fatura değildir.">
-                      <Input value={maxBudget} onChange={(event) => setMaxBudget(event.target.value.replace(/[^0-9.]/g, ""))} placeholder="sınırsız" className="w-[120px]" />
-                    </Row>
-                    <Row label="İzinli araçlar" hint="Virgülle; örn. Read, Bash(npm test:*).">
-                      <Input value={allowedTools} onChange={(event) => setAllowedTools(event.target.value)} className="w-[280px]" mono />
-                    </Row>
-                    <Row label="Yasaklı araçlar" hint="Virgülle; bu araçlar hiç kullanılamaz.">
-                      <Input value={disallowedTools} onChange={(event) => setDisallowedTools(event.target.value)} className="w-[280px]" mono />
-                    </Row>
-                    <div className="border-t border-white/[0.05] pt-3.5">
-                      <div className="text-[13.5px] font-medium">Ek sistem istemi</div>
-                      <div className="mt-0.5 mb-2 text-[12.5px] text-ink-400">Claude Code'un kendi sistem isteminin sonuna eklenir.</div>
-                      <TextArea rows={3} value={systemPrompt} onChange={(event) => setSystemPrompt(event.target.value)} />
-                    </div>
-                  </Card>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          <div className="flex items-center justify-end gap-3 pt-2">
-            <span className="text-[11.5px] text-ink-500">⌘/Ctrl + Enter</span>
-            <Button variant="primary" size="lg" icon={Rocket} loading={starting} disabled={!ready} onClick={() => void start()}>
-              Başlat
-            </Button>
-          </div>
+          </AnimatePresence>
         </div>
-      </div>
+      </motion.div>
     </div>
   );
 }

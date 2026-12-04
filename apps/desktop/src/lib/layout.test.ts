@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DOCK_MAX_WIDTH, DOCK_MIN_AREA_WIDTH, DOCK_MIN_WIDTH, MIN_CHAT_WIDTH, SESSION_COLUMN_MAX, headerReserve, sessionGutter, subagentLayout, visibleFraction } from "./layout";
+import { DOCK_MAX_WIDTH, DOCK_MIN_AREA_WIDTH, DOCK_MIN_WIDTH, FORM_PAGE_MAX, MIN_CHAT_WIDTH, SESSION_COLUMN_MAX, WIDE_PAGE_MAX, WIDE_PAGE_MIN_AREA, formPageWidth, headerReserve, sessionGutter, subagentLayout, visibleFraction } from "./layout";
 
 describe("subagentLayout", () => {
   it("overlays the subagent on the chat when the session area is narrower than the dock threshold", () => {
@@ -84,5 +84,19 @@ describe("sessionGutter", () => {
     expect(sessionGutter(600)).toBe(32);
     expect(sessionGutter(1328)).toBe(53);
     expect(sessionGutter(2248)).toBe(64);
+  });
+});
+
+describe("formPageWidth", () => {
+  it("keeps forms at reading width unless the page has something to spread out", () => {
+    expect(formPageWidth(2000, false)).toBe(FORM_PAGE_MAX);
+  });
+
+  it("keeps forms at reading width on a narrow area even when the page could spread", () => {
+    expect(formPageWidth(WIDE_PAGE_MIN_AREA - 1, true)).toBe(FORM_PAGE_MAX);
+  });
+
+  it("widens a page with side-by-side content from the wide threshold on", () => {
+    expect(formPageWidth(WIDE_PAGE_MIN_AREA, true)).toBe(WIDE_PAGE_MAX);
   });
 });

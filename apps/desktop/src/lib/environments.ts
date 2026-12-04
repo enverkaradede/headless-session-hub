@@ -100,15 +100,38 @@ function comparable(value: string): string {
   return slashed.length > 1 ? slashed.replace(/\/+$/, "") : slashed;
 }
 
+/**
+ * Whether `child` is `parent` or below it, by path segments (e2e-old is not inside e2e). Windows paths compare
+ * case-insensitively. Advisory only: the engine decides on the real, symlink-resolved paths.
+ */
+export function isInsideDirectory(child: string, parent: string): boolean {
+  const inner = comparable(child.trim());
+  const outer = comparable(parent.trim());
+  if (!inner || !outer) return false;
+  return inner === outer || inner.startsWith(outer.endsWith("/") ? outer : `${outer}/`);
+}
+
+/** Whether sessions may start in `directory`, as far as the UI can tell from the allowlist. */
+export function isAllowedDirectory(directory: string, allowlist: readonly string[]): boolean {
+  return allowlist.some((entry) => isInsideDirectory(directory, entry));
+}
+
+/** Projects whose directory an allowlist entry holds. */
+export function projectsCoveredBy(projects: readonly Project[], entry: string): Project[] {
+  return projects.filter((project) => isInsideDirectory(project.directory, entry));
+}
+
+/** Projects that removing `entry` from the allowlist would leave unable to start sessions. */
+export function projectsUncoveredWithout(projects: readonly Project[], allowlist: readonly string[], entry: string): Project[] {
+  const remaining = allowlist.filter((item) => item !== entry);
+  return projectsCoveredBy(projects, entry).filter((project) => !isAllowedDirectory(project.directory, remaining));
+}
+
 /** The deepest project holding `cwd`, so the form can preselect it as the user types a path. */
 export function projectForCwd(projects: readonly Project[], cwd: string): Project | null {
-  const child = comparable(cwd.trim());
-  if (!child) return null;
   let best: Project | null = null;
   for (const project of projects) {
-    const parent = comparable(project.directory);
-    const inside = child === parent || child.startsWith(parent.endsWith("/") ? parent : `${parent}/`);
-    if (inside && (!best || parent.length > comparable(best.directory).length)) best = project;
+    if (isInsideDirectory(cwd, project.directory) && (!best || comparable(project.directory).length > comparable(best.directory).length)) best = project;
   }
   return best;
 }
@@ -135,4 +158,13 @@ export function draftProblem(drafts: ReadonlyArray<{ name: string; value: string
     names.add(name);
   }
   return null;
+}
+
+/** The newest `limit` sessions that ran in `directory` or below it, for the new-session context panel. */
+export function recentSessionsIn(sessions: readonly SessionSummary[], directory: string, limit: number): SessionSummary[] {
+  if (!directory.trim()) return [];
+  return sessions
+    .filter((session) => isInsideDirectory(session.cwd, directory))
+    .sort((left, right) => right.lastActivityAt - left.lastActivityAt)
+    .slice(0, limit);
 }

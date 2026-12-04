@@ -60,3 +60,18 @@ export function sessionGutter(areaWidth: number): number {
 export function headerReserve(areaWidth: number, reserved: number): number {
   return Math.max(0, Math.min(reserved, areaWidth - SESSION_COLUMN_MAX));
 }
+
+/** Forms and settings: label, hint and control stay close together at this width. */
+export const FORM_PAGE_MAX = 760;
+/** A page that puts things side by side (project cards, the new-session context panel). */
+export const WIDE_PAGE_MAX = 1240;
+/** From this page-area width on, side-by-side content has room. */
+export const WIDE_PAGE_MIN_AREA = DOCK_MIN_AREA_WIDTH;
+
+/**
+ * Max width of a form page. Rows never stretch, since a toggle far from its label is hard to follow; only
+ * a page with independent side-by-side content (`spreads`) grows, and only when the area has room for it.
+ */
+export function formPageWidth(areaWidth: number, spreads: boolean): number {
+  return spreads && areaWidth >= WIDE_PAGE_MIN_AREA ? WIDE_PAGE_MAX : FORM_PAGE_MAX;
+}

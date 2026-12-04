@@ -1,10 +1,11 @@
 /** General: Claude profiles, allowed directories, CLI path, login auto-start and auth status. */
-import type { AuthState, ClaudeProfile, EngineSettings } from "@hub/protocol";
+import type { AuthState, ClaudeProfile, EngineSettings, Project } from "@hub/protocol";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FolderPlus, KeyRound, Plus, Power, RefreshCw, Star, Terminal, Trash2, UserRound } from "lucide-react";
+import { FolderGit2, FolderPlus, KeyRound, Plus, Power, RefreshCw, ShieldAlert, Star, Terminal, Trash2, UserRound } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
+import { projectsCoveredBy, projectsOf, projectsUncoveredWithout } from "../../lib/environments";
 import { loginCommand } from "../../lib/format";
 import { LOCAL, rpc } from "../../lib/ipc";
 import { useHub } from "../../lib/store";
@@ -137,7 +138,7 @@ export function GeneralSection({ device, settings, update }: SectionProps) {
       <Card
         title="İzin verilen dizinler"
         icon={FolderPlus}
-        description="Oturumlar yalnızca bu dizinlerde ve altlarında başlar. Uzak cihazlar da bu listeyle sınırlıdır."
+        description="Oturumlar yalnızca bu dizinlerde ve altlarında başlar. Uzak cihazlar da bu listeyle sınırlıdır. Tek bir üst dizin, altındaki bütün projeleri kapsar."
         actions={
           device === LOCAL ? (
             <Button size="sm" icon={Plus} onClick={() => void addDirectory()}>
@@ -152,10 +153,13 @@ export function GeneralSection({ device, settings, update }: SectionProps) {
           <ul className="space-y-1.5">
             <AnimatePresence initial={false}>
               {settings.allowedDirectories.map((dir) => (
-                <motion.li key={dir} layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, x: 20 }} className="flex items-center gap-2 rounded-lg bg-harbor-950/40 px-3 py-2">
-                  <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink-200">{dir}</span>
-                  <Button size="sm" variant="subtle" icon={Trash2} aria-label="Kaldır" onClick={() => void update({ allowedDirectories: settings.allowedDirectories.filter((item) => item !== dir) }, "Dizin kaldırıldı")} />
-                </motion.li>
+                <AllowedDirectoryRow
+                  key={dir}
+                  directory={dir}
+                  covered={projectsCoveredBy(projectsOf(settings), dir)}
+                  uncovered={projectsUncoveredWithout(projectsOf(settings), settings.allowedDirectories, dir)}
+                  onRemove={() => void update({ allowedDirectories: settings.allowedDirectories.filter((item) => item !== dir) }, "Dizin kaldırıldı")}
+                />
               ))}
             </AnimatePresence>
           </ul>
@@ -235,5 +239,61 @@ function LoginHelp({ profiles, platform, claudePath }: { profiles: ClaudeProfile
         );
       })}
     </div>
+  );
+}
+
+/**
+ * One allowlist entry with the projects it covers. Removing an entry that is the only permission of some
+ * project asks first, naming them, since those projects can then no longer start sessions from the app.
+ */
+function AllowedDirectoryRow({ directory, covered, uncovered, onRemove }: { directory: string; covered: Project[]; uncovered: Project[]; onRemove: () => void }) {
+  const [confirming, setConfirming] = useState(false);
+  const names = uncovered.map((project) => project.name).join(", ");
+  return (
+    <motion.li layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, x: 20 }} className="rounded-lg bg-harbor-950/40 px-3 py-2">
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="truncate font-mono text-[12px] text-ink-200" title={directory}>
+            {directory}
+          </div>
+          {covered.length > 0 && (
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-400">
+              {covered.map((project) => (
+                <span key={project.id} className="inline-flex items-center gap-1 rounded-md bg-white/[0.04] px-1.5 py-0.5" title={project.directory}>
+                  <FolderGit2 className="size-3 text-harbor-300" />
+                  {project.name}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+        <Button
+          size="sm"
+          variant="subtle"
+          icon={Trash2}
+          aria-label="Kaldır"
+          title="Kaldır"
+          onClick={() => (uncovered.length > 0 ? setConfirming((value) => !value) : onRemove())}
+        />
+      </div>
+      <AnimatePresence initial={false}>
+        {confirming && (
+          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ type: "spring", stiffness: 500, damping: 38 }} className="overflow-hidden">
+            <div className="mt-2 flex items-center gap-3 rounded-lg border border-beacon-400/30 bg-beacon-400/[0.08] p-2.5 text-[12px] text-beacon-200">
+              <ShieldAlert className="size-4 shrink-0" />
+              <span className="flex-1">
+                Kaldırırsan <span className="font-medium text-ink-50">{names}</span> {uncovered.length > 1 ? "projelerinde" : "projesinde"} uygulamadan oturum başlatılamaz. Script'ten gelen oturumlar görünmeye devam eder.
+              </span>
+              <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
+                Vazgeç
+              </Button>
+              <Button size="sm" variant="danger" onClick={onRemove}>
+                Yine de kaldır
+              </Button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.li>
   );
 }

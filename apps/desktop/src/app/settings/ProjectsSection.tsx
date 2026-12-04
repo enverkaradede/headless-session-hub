@@ -1,20 +1,23 @@
 /** Projects: named working directories, each with environments (dev, next…) whose variables sessions get. */
 import { EnvironmentName, REDACTED_SECRET, type EngineSettings, type Project, type ProjectEnvironment } from "@hub/protocol";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Check, ChevronDown, Copy, Eye, EyeOff, FolderGit2, FolderKanban, FolderPlus, KeyRound, Layers, Lock, LockOpen, Plus, ShieldAlert, Trash2, Undo2 } from "lucide-react";
+import { Check, ChevronDown, Eye, EyeOff, FolderGit2, FolderKanban, FolderPlus, KeyRound, Layers, Lock, LockOpen, Plus, ShieldAlert, Trash2, Undo2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { draftProblem, environmentCommand, environmentKey, projectsOf } from "../../lib/environments";
+import { draftProblem, environmentCommand, environmentKey, isAllowedDirectory, projectsOf } from "../../lib/environments";
 import { LOCAL } from "../../lib/ipc";
 import { useHub } from "../../lib/store";
 import { EnvironmentDot } from "../../ui/EnvironmentChip";
 import { Button, Card, EmptyState, IconTile, Input, TextField } from "../../ui/kit";
+import { ScriptLine } from "../../ui/ScriptLine";
 import { useToasts } from "../../ui/toasts";
 
 interface SectionProps {
   device: string;
   settings: EngineSettings;
   update: (patch: Partial<EngineSettings>, success?: string) => Promise<unknown>;
+  /** The page has room for project cards side by side. */
+  wide?: boolean;
 }
 
 const SUGGESTED_ENVIRONMENTS = ["dev", "next", "staging", "prod"] as const;
@@ -26,15 +29,17 @@ function baseName(directory: string): string {
   return directory.split(/[\\/]/).filter(Boolean).pop() ?? directory;
 }
 
-function isAllowed(directory: string, allowed: readonly string[]): boolean {
-  return allowed.some((dir) => directory === dir || directory.startsWith(`${dir}/`) || directory.startsWith(`${dir}\\`));
-}
-
-export function ProjectsSection({ device, settings, update }: SectionProps) {
+export function ProjectsSection({ device, settings, update, wide = false }: SectionProps) {
   const projects = projectsOf(settings);
   const platform = useHub((state) => state.devices[device]?.info?.platform ?? "");
   const [typedPath, setTypedPath] = useState<string | null>(null);
   const { push } = useToasts();
+
+  const unallowed = projects.filter((project) => !isAllowedDirectory(project.directory, settings.allowedDirectories));
+  const allowAll = () => {
+    const directories = [...new Set(unallowed.map((project) => project.directory))];
+    void update({ allowedDirectories: [...settings.allowedDirectories, ...directories] }, `${directories.length} dizin izin listesine eklendi`);
+  };
 
   const save = (next: Project[], success?: string) => update({ projects: next }, success);
   const replace = (project: Project, success?: string) => save(projects.map((item) => (item.id === project.id ? project : item)), success);
@@ -108,6 +113,19 @@ export function ProjectsSection({ device, settings, update }: SectionProps) {
             </motion.form>
           )}
         </AnimatePresence>
+        <AnimatePresence initial={false}>
+          {unallowed.length > 1 && (
+            <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={LIST_SPRING} className="overflow-hidden">
+              <div className="mb-3 flex items-center gap-3 rounded-xl border border-beacon-400/30 bg-beacon-400/[0.08] p-3 text-[12.5px] text-beacon-200">
+                <ShieldAlert className="size-4 shrink-0" />
+                <span className="flex-1">{unallowed.length} proje izin listesinde değil; uygulamadan bu projelerde oturum başlatılamaz.</span>
+                <Button size="sm" variant="ghost" onClick={allowAll}>
+                  Hepsini ekle
+                </Button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
         <p className="text-[12.5px] leading-relaxed text-ink-400">
           Script'ten başlayan testler ortamını kendisi söyler:{" "}
           <span className="rounded bg-harbor-950/60 px-1.5 py-0.5 font-mono text-[11.5px] text-ink-200">{environmentCommand("dev", platform)}</span> ya da{" "}
@@ -127,20 +145,23 @@ export function ProjectsSection({ device, settings, update }: SectionProps) {
           </div>
         </Card>
       ) : (
-        <AnimatePresence initial={false}>
-          {projects.map((project) => (
-            <motion.div key={project.id} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, x: 24 }} transition={LIST_SPRING}>
-              <ProjectCard
-                project={project}
-                platform={platform}
-                allowed={isAllowed(project.directory, settings.allowedDirectories)}
-                onAllow={() => void update({ allowedDirectories: [...settings.allowedDirectories, project.directory] }, "Dizin izin listesine eklendi")}
-                onChange={(next, success) => replace(next, success)}
-                onDelete={() => void save(projects.filter((item) => item.id !== project.id), "Proje kaldırıldı")}
-              />
-            </motion.div>
-          ))}
-        </AnimatePresence>
+        // Wide pages lay project cards out in two columns; each card is independent, so nothing reads across.
+        <div className={wide ? "grid grid-cols-2 items-start gap-4" : "space-y-4"}>
+          <AnimatePresence initial={false}>
+            {projects.map((project) => (
+              <motion.div key={project.id} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, x: 24 }} transition={LIST_SPRING}>
+                <ProjectCard
+                  project={project}
+                  platform={platform}
+                  allowed={isAllowedDirectory(project.directory, settings.allowedDirectories)}
+                  onAllow={() => void update({ allowedDirectories: [...settings.allowedDirectories, project.directory] }, "Dizin izin listesine eklendi")}
+                  onChange={(next, success) => replace(next, success)}
+                  onDelete={() => void save(projects.filter((item) => item.id !== project.id), "Proje kaldırıldı")}
+                />
+              </motion.div>
+            ))}
+          </AnimatePresence>
+        </div>
       )}
     </>
   );
@@ -451,25 +472,6 @@ function IconButton({ label, active = false, onClick, children }: { label: strin
     >
       {children}
     </motion.button>
-  );
-}
-
-/** The line a test script uses to run in this environment, with a copy button. */
-function ScriptLine({ command }: { command: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1600);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
-  return (
-    <div className="flex items-center gap-2 rounded-lg bg-harbor-950/70 py-1.5 pr-1.5 pl-3 ring-1 ring-white/[0.05]">
-      <span className="text-[11.5px] text-ink-500">Script'ten:</span>
-      <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-200">{command}</code>
-      <IconButton label="Kopyala" onClick={() => void navigator.clipboard.writeText(command).then(() => setCopied(true))}>
-        {copied ? <Check className="size-3.5 text-jade" /> : <Copy className="size-3.5" />}
-      </IconButton>
-    </div>
   );
 }
 

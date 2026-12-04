@@ -2,9 +2,11 @@
 import { Activity, Cable, ClipboardList, FolderKanban, Info, LoaderCircle, MonitorSmartphone, SlidersHorizontal } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useMemo, useState, type ComponentType } from "react";
+import { FORM_PAGE_MAX, formPageWidth } from "../../lib/layout";
 import { LOCAL } from "../../lib/ipc";
 import { useHub } from "../../lib/store";
 import { Select } from "../../ui/kit";
+import { useElementWidth } from "../../ui/useElementWidth";
 import { AboutSection } from "./AboutSection";
 import { AuditSection } from "./AuditSection";
 import { BehaviourSection } from "./BehaviourSection";
@@ -13,6 +15,9 @@ import { GeneralSection } from "./GeneralSection";
 import { IntegrationsSection } from "./IntegrationsSection";
 import { ProjectsSection } from "./ProjectsSection";
 import { useEngineSettings } from "./useEngineSettings";
+
+/** The page widens and narrows on a soft spring, so entering Projects reads as the page making room. */
+const PAGE_SPRING = { type: "spring", stiffness: 380, damping: 38 } as const;
 
 type Tab = "general" | "projects" | "behaviour" | "integrations" | "devices" | "audit" | "about";
 
@@ -43,11 +48,15 @@ export function SettingsView() {
   );
   const tabs = TABS.filter((item) => !item.localOnly || device === LOCAL);
   const activeTab = tabs.some((item) => item.id === tab) ? tab : "general";
+  // Only the project cards spread side by side on a wide window; the form tabs keep their reading width.
+  const [area, areaWidth] = useElementWidth<HTMLDivElement>();
+  const spreads = activeTab === "projects" && (settings?.projects?.length ?? 0) > 1;
+  const pageWidth = formPageWidth(areaWidth, spreads);
 
   return (
-    <div className="scroll-quiet h-full overflow-y-auto">
+    <div ref={area} className="scroll-quiet h-full overflow-y-auto">
       <div data-tauri-drag-region className="sticky top-0 z-20 h-[54px]" />
-      <div className="mx-auto max-w-[760px] px-10 pb-16">
+      <motion.div className="mx-auto px-10 pb-16" initial={false} animate={{ maxWidth: pageWidth }} transition={PAGE_SPRING}>
         <div className="mb-6 flex items-end justify-between gap-4">
           <div>
             <h1 className="font-display text-[26px] font-semibold tracking-tight">Ayarlar</h1>
@@ -87,7 +96,7 @@ export function SettingsView() {
           <AnimatePresence mode="wait">
             <motion.div key={`${device}:${activeTab}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }} className="space-y-4">
               {activeTab === "general" && settings && <GeneralSection device={device} settings={settings} update={update} />}
-              {activeTab === "projects" && settings && <ProjectsSection device={device} settings={settings} update={update} />}
+              {activeTab === "projects" && settings && <ProjectsSection device={device} settings={settings} update={update} wide={pageWidth > FORM_PAGE_MAX} />}
               {activeTab === "behaviour" && settings && <BehaviourSection device={device} settings={settings} update={update} />}
               {activeTab === "integrations" && settings && <IntegrationsSection device={device} settings={settings} update={update} />}
               {activeTab === "devices" && <DevicesSection settings={settings} update={update} />}
@@ -96,7 +105,7 @@ export function SettingsView() {
             </motion.div>
           </AnimatePresence>
         )}
-      </div>
+      </motion.div>
     </div>
   );
 }
