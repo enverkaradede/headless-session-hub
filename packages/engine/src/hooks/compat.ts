@@ -9,6 +9,7 @@ import type { Clock } from "../clock.ts";
 import { EngineError } from "../errors.ts";
 import { expandHome } from "../claude.ts";
 import { isInside } from "../paths.ts";
+import { parseEnvironmentName, resolveEnvironment } from "../environments.ts";
 import type { SessionManager } from "../sessions/manager.ts";
 import { permissionResult, sessionScopedUpdates } from "../permissions.ts";
 import type { PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
@@ -47,6 +48,8 @@ export const HookEnvelope = z.object({
   entrypoint: z.string().nullable(),
   /** Set by `hubctl run`: registers the session even if the entrypoint is unknown. */
   hubRun: z.object({ name: z.string().max(120).optional(), labels: z.array(z.string().max(48)).max(16).optional() }).nullable(),
+  /** HUB_ENV of the claude process (hubctl 0.3+); validated when the session registers. */
+  hubEnv: z.string().max(256).nullable().optional(),
   payload: z.record(z.string(), z.unknown()),
 });
 export type HookEnvelope = z.infer<typeof HookEnvelope>;
@@ -107,6 +110,7 @@ export class CompatLayer {
   private register(envelope: HookEnvelope, base: z.infer<typeof BaseHook>): SessionRow {
     const now = this.clock.now();
     const cwd = base.cwd ?? "";
+    const requested = parseEnvironmentName(envelope.hubEnv);
     const row: SessionRow = {
       id: base.session_id,
       name: envelope.hubRun?.name?.trim() || `claude -p · ${path.basename(cwd) || "session"}`,
@@ -128,6 +132,7 @@ export class CompatLayer {
       lastMessagePreview: null,
       awaitingReply: false,
       queuedMessages: [],
+      environment: requested ? resolveEnvironment(this.settings().projects, cwd, requested).name : null,
       launch: { permissionMode: base.permission_mode ?? "default" },
     };
     this.manager.compatRegister(row);

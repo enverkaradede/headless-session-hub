@@ -66,6 +66,9 @@ It then runs `tauri build` with `tauri.bundle.conf.json`. The NSIS installer (pe
    uninstalling the app never makes Claude sessions fail. On start the app re-points broken hooks at its
    own `hubctl`; hooks that run another install's existing `hubctl` are left alone. Claude Code runs hook
    commands in bash (Git Bash on Windows).
+4. Optional, Settings → Projects: add a project folder and its environments (dev, next…) with their
+   variables. Sessions are filed under environment tabs; scripts name theirs with `HUB_ENV=dev`
+   (see [api.md](api.md#environments)).
 
 ## Connecting devices (optional)
 

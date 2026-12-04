@@ -26,6 +26,10 @@
   --color-rose-glow: #ff6b7a;
   --color-jade: #5fd4a0;
   --color-violet-glow: #a78bfa;
+  /* Environment hues (dev, next, prod…): distinct from the beacon accent and the error rose. */
+  --color-sky-glow: #6cc4ff;
+  --color-pink-glow: #f48fc6;
+  --color-lime-glow: #b9e769;
 
   --font-sans: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, sans-serif;
   --font-display: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;

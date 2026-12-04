@@ -10,6 +10,13 @@ const MAX_LABELS = 16;
 const MAX_LABEL_LENGTH = 48;
 const MAX_NAME_LENGTH = 120;
 const MAX_PROMPT_LENGTH = 200_000;
+const MAX_PROJECTS = 100;
+const MAX_ENVIRONMENTS_PER_PROJECT = 20;
+const MAX_VARIABLES_PER_ENVIRONMENT = 100;
+const MAX_ENV_VALUE_LENGTH = 10_000;
+
+/** Stand-in for a secret the engine never sends to peers; sending it back means "unchanged". */
+export const REDACTED_SECRET = "[REDACTED]******";
 
 // ── Session status ───────────────────────────────────────────────────────────
 
@@ -91,6 +98,8 @@ export const SessionSummary = z.object({
    * or the hub process is closing). They are sent, in order, as soon as the session can continue.
    */
   queuedMessages: z.array(z.string()).default([]),
+  /** Test environment the session ran against ("dev", "next"); null when none was given. Absent from 0.2.x engines. */
+  environment: z.string().nullable().default(null),
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
@@ -232,6 +241,61 @@ export type ClaudeProfile = z.infer<typeof ClaudeProfile>;
 
 export const DEFAULT_PROFILE_ID = "default";
 
+/** Variables that switch Claude Code away from the subscription login. Never forwarded to sessions. */
+export const AUTH_ENV_VARS: readonly string[] = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "AWS_BEARER_TOKEN_BEDROCK",
+  "CLAUDE_CONFIG_DIR",
+];
+
+/** The variable that names a session's environment, read from `claude -p` scripts and set for app sessions. */
+export const ENVIRONMENT_ENV_VAR = "HUB_ENV";
+/** Variables starting with this prefix belong to the hub itself and cannot be set per environment. */
+const RESERVED_ENV_PREFIX = "HUB_";
+
+const EnvName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+
+/** Name of a test environment as typed in scripts (HUB_ENV=dev): letters, digits, ".", "_" and "-". */
+export const EnvironmentName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(32)
+  .regex(/^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u, "only letters, digits, '.', '_' and '-'");
+
+export const EnvironmentVariable = z.object({
+  name: EnvName.refine((name) => !AUTH_ENV_VARS.includes(name.toUpperCase()), { message: "auth and provider variables cannot be set" }).refine(
+    (name) => !name.toUpperCase().startsWith(RESERVED_ENV_PREFIX),
+    { message: `${RESERVED_ENV_PREFIX}* variables are reserved for Session Hub` },
+  ),
+  value: z.string().max(MAX_ENV_VALUE_LENGTH),
+  /** Never sent to paired devices and masked in everything that leaves this device. */
+  secret: z.boolean(),
+});
+export type EnvironmentVariable = z.infer<typeof EnvironmentVariable>;
+
+/** One environment of a project (dev, next…): sessions started in it get its variables. */
+export const ProjectEnvironment = z.object({
+  id: z.string().uuid(),
+  name: EnvironmentName,
+  variables: z.array(EnvironmentVariable).max(MAX_VARIABLES_PER_ENVIRONMENT),
+});
+export type ProjectEnvironment = z.infer<typeof ProjectEnvironment>;
+
+/** A named working directory with its environments; sessions belong to it by their working directory. */
+export const Project = z.object({
+  id: z.string().uuid(),
+  name: z.string().trim().min(1).max(60),
+  directory: z.string().min(1).max(4096),
+  environments: z.array(ProjectEnvironment).max(MAX_ENVIRONMENTS_PER_PROJECT),
+});
+export type Project = z.infer<typeof Project>;
+
 export const EngineSettings = z.object({
   profiles: z.array(ClaudeProfile).min(1),
   defaultProfileId: z.string(),
@@ -253,6 +317,8 @@ export const EngineSettings = z.object({
   /** Ask app sessions to use AskUserQuestion (a card in the hub) instead of plain-text questions. */
   askViaTool: z.boolean(),
   webhooks: z.array(WebhookConfig),
+  /** Absent from 0.2.x engines; read it as `settings.projects ?? []` for paired devices. */
+  projects: z.array(Project).max(MAX_PROJECTS),
 });
 export type EngineSettings = z.infer<typeof EngineSettings>;
 
@@ -271,24 +337,12 @@ export const DEFAULT_SETTINGS: EngineSettings = {
   defaultPermissionMode: "auto",
   askViaTool: true,
   webhooks: [],
+  projects: [],
 };
 
 // ── Commands ─────────────────────────────────────────────────────────────────
 
-/** Variables that switch Claude Code away from the subscription login. Never forwarded to sessions. */
-export const AUTH_ENV_VARS: readonly string[] = [
-  "ANTHROPIC_API_KEY",
-  "ANTHROPIC_AUTH_TOKEN",
-  "ANTHROPIC_BASE_URL",
-  "CLAUDE_CODE_USE_BEDROCK",
-  "CLAUDE_CODE_USE_VERTEX",
-  "CLAUDE_CODE_USE_FOUNDRY",
-  "AWS_BEARER_TOKEN_BEDROCK",
-  "CLAUDE_CONFIG_DIR",
-];
-
 const Label = z.string().trim().min(1).max(MAX_LABEL_LENGTH);
-const EnvName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
 
 export const StartSessionParams = z.object({
   cwd: z.string().min(1),
@@ -304,7 +358,7 @@ export const StartSessionParams = z.object({
   disallowedTools: z.array(z.string().max(200)).max(200).optional(),
   /** Extra environment for the session. Auth/provider variables are rejected (see AUTH_ENV_VARS). */
   env: z
-    .record(EnvName, z.string().max(10_000))
+    .record(EnvName, z.string().max(MAX_ENV_VALUE_LENGTH))
     .refine((env) => Object.keys(env).every((name) => !AUTH_ENV_VARS.includes(name.toUpperCase())), {
       message: "auth and provider variables cannot be passed to a session",
     })
@@ -312,12 +366,16 @@ export const StartSessionParams = z.object({
   maxTurns: z.number().int().min(1).max(10_000).optional(),
   maxBudgetUsd: z.number().positive().max(10_000).optional(),
   waitPolicy: WaitPolicy.optional(),
+  /** Environment to run in; a project environment of that name adds its variables. HUB_ENV is always set. */
+  environment: EnvironmentName.optional(),
 });
 export type StartSessionParams = z.input<typeof StartSessionParams>;
 
 export const ListSessionsParams = z.object({
   status: z.array(SessionStatus).optional(),
   label: z.string().optional(),
+  /** Case-insensitive environment name. */
+  environment: z.string().optional(),
   limit: z.number().int().min(1).max(500).default(200),
 });
 
@@ -351,6 +409,8 @@ export const UpdateSessionParams = z.object({
   sessionId: z.string().uuid(),
   name: z.string().trim().max(MAX_NAME_LENGTH).optional(),
   labels: z.array(Label).max(MAX_LABELS).optional(),
+  /** null moves the session out of any environment. */
+  environment: EnvironmentName.nullable().optional(),
 });
 
 // ── Slash commands and skills ────────────────────────────────────────────────
@@ -396,6 +456,8 @@ export const RpcSchemas = {
   "sessions.update": UpdateSessionParams,
   "sessions.configure": ConfigureSessionParams,
   "sessions.clearQueue": SessionIdParams,
+  /** Removes a session and its timeline. Refused while its process runs; stop it first. Absent from 0.2.x engines. */
+  "sessions.delete": SessionIdParams,
   "catalog.list": CatalogParams,
   "settings.get": z.object({}),
   "settings.update": EngineSettings.partial(),
@@ -467,6 +529,7 @@ export interface RpcResults {
   "sessions.update": SessionSummary;
   "sessions.configure": SessionSummary;
   "sessions.clearQueue": SessionSummary;
+  "sessions.delete": { sessionId: string };
   "catalog.list": Catalog;
   "settings.get": EngineSettings;
   "settings.update": EngineSettings;
@@ -481,6 +544,7 @@ export interface RpcResults {
 
 export type EngineEvent =
   | { type: "session.upsert"; session: SessionSummary }
+  | { type: "session.removed"; sessionId: string }
   | { type: "session.timeline"; event: TimelineEvent }
   | { type: "request.upsert"; request: PendingRequest }
   | { type: "notify"; title: string; body: string; sessionId: string | null }

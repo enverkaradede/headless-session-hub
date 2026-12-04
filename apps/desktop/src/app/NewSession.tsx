@@ -1,14 +1,16 @@
-/** New headless session form: device, profile, directory, prompt and the options behind "Gelişmiş". */
+/** New headless session form: device, project and environment, profile, directory, prompt and the options behind "Gelişmiş". */
 import type { EngineSettings, PermissionMode, WaitPolicy } from "@hub/protocol";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, FolderOpen, Lock, Rocket, ShieldAlert } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { leadingCommand, type CatalogSource } from "../lib/commands";
+import { environmentKey, projectForCwd, projectsOf } from "../lib/environments";
 import { PERMISSION_MODES } from "../lib/format";
 import { LOCAL, rpc } from "../lib/ipc";
 import { ModelPicker } from "../ui/ModelPicker";
 import { hub, useHub } from "../lib/store";
+import { EnvironmentDot } from "../ui/EnvironmentChip";
 import { Button, Card, Input, Row, SectionHeader, Segmented, Select, TextArea } from "../ui/kit";
 import { useToasts } from "../ui/toasts";
 import { CommandPalette, useCommandPalette } from "./CommandPalette";
@@ -64,6 +66,8 @@ export function NewSession() {
   const [maxBudget, setMaxBudget] = useState("");
   const [allowedTools, setAllowedTools] = useState("");
   const [disallowedTools, setDisallowedTools] = useState("");
+  /** "" = no environment. */
+  const [environment, setEnvironment] = useState("");
   const [starting, setStarting] = useState(false);
   const [lock, setLock] = useState<SkillLock | null>(null);
   const lockRef = useRef<SkillLock | null>(null);
@@ -142,6 +146,20 @@ export function NewSession() {
     if (typeof picked === "string") setCwd(picked);
   };
 
+  const projects = projectsOf(settings);
+  const project = projectForCwd(projects, cwd);
+  const projectEnvironments = project?.environments ?? [];
+  // Entering a project picks its first environment; one that still exists there is kept.
+  useEffect(() => {
+    setEnvironment((current) => {
+      const names = (project?.environments ?? []).map((item) => item.name);
+      const kept = names.find((name) => current !== "" && environmentKey(name) === environmentKey(current));
+      return kept ?? names[0] ?? "";
+    });
+  }, [project?.id, project?.environments]);
+  const chosenEnvironment = projectEnvironments.find((item) => item.name === environment) ?? null;
+  const projectOptions = [...projects.map((item) => ({ value: item.id, label: item.name })), { value: "", label: "Diğer dizin" }];
+
   const outsideAllowlist = settings !== null && cwd !== "" && !settings.allowedDirectories.some((dir) => cwd === dir || cwd.startsWith(`${dir}/`) || cwd.startsWith(`${dir}\\`));
 
   const allowDirectory = async () => {
@@ -175,6 +193,7 @@ export function NewSession() {
         ...(Number(maxBudget) > 0 ? { maxBudgetUsd: Number(maxBudget) } : {}),
         ...(allowedTools.trim() ? { allowedTools: splitList(allowedTools) } : {}),
         ...(disallowedTools.trim() ? { disallowedTools: splitList(disallowedTools) } : {}),
+        ...(environment ? { environment } : {}),
       });
       hub.clearLeaveGuard();
       hub.setView({ kind: "session", device, sessionId: session.id });
@@ -238,6 +257,32 @@ export function NewSession() {
               </AnimatePresence>
             </div>
           </Card>
+
+          {projects.length > 0 && (
+            <Card>
+              <Row label="Proje" hint="Çalışma dizinini doldurur; ortamlar projeye göre gelir.">
+                <Select
+                  label="Proje"
+                  value={project?.id ?? ""}
+                  options={projectOptions}
+                  onChange={(id) => {
+                    const picked = projects.find((item) => item.id === id);
+                    if (picked) setCwd(picked.directory);
+                  }}
+                  className="w-[260px]"
+                />
+              </Row>
+              <AnimatePresence initial={false}>
+                {projectEnvironments.length > 0 && (
+                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ type: "spring", stiffness: 500, damping: 38 }} className="overflow-hidden">
+                    <Row label="Ortam" hint={<EnvironmentHint name={environment} variables={chosenEnvironment?.variables ?? []} />}>
+                      <Segmented value={environment} options={[...projectEnvironments.map((item) => ({ value: item.name, label: item.name })), { value: "", label: "Yok" }]} onChange={setEnvironment} size="sm" />
+                    </Row>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </Card>
+          )}
 
           <Card>
             <AnimatePresence initial={false}>
@@ -328,5 +373,23 @@ export function NewSession() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** What choosing the environment does to the session, in one line: which variables it gets. */
+function EnvironmentHint({ name, variables }: { name: string; variables: ReadonlyArray<{ name: string; secret: boolean }> }) {
+  if (!name) return <>Oturum bir ortama bağlanmaz; listede &ldquo;Ortamsız&rdquo; altında görünür.</>;
+  return (
+    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+      <EnvironmentDot name={name} />
+      <span className="font-mono text-[11.5px] text-ink-200">HUB_ENV={name}</span>
+      {variables.length > 0 && (
+        <>
+          <span>ve</span>
+          <span className="font-mono text-[11.5px] text-ink-200">{variables.map((variable) => (variable.secret ? `${variable.name} (gizli)` : variable.name)).join(", ")}</span>
+        </>
+      )}
+      <span>oturuma geçer.</span>
+    </span>
   );
 }

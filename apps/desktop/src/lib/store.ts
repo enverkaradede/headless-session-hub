@@ -175,6 +175,19 @@ class HubStore {
       case "session.upsert":
         this.patchDevice(device, (state) => ({ ...state, sessions: { ...state.sessions, [event.session.id]: normalizeSession(event.session) } }));
         return;
+      case "session.removed": {
+        this.patchDevice(device, (state) => {
+          const { [event.sessionId]: _session, ...sessions } = state.sessions;
+          const { [event.sessionId]: _requests, ...requests } = state.requests;
+          return { ...state, sessions, requests };
+        });
+        const { [timelineKey(device, event.sessionId)]: _timeline, ...timelines } = this.state.timelines;
+        this.set({ timelines });
+        const view = this.state.view;
+        // The open session vanished (deleted here or on another device): fall back to home, no guard to ask.
+        if (view.kind === "session" && view.device === device && view.sessionId === event.sessionId) this.setView({ kind: "home" }, { force: true });
+        return;
+      }
       case "session.timeline": {
         const key = timelineKey(device, event.event.sessionId);
         const current = this.state.timelines[key];
@@ -203,7 +216,7 @@ class HubStore {
 
 /** Paired devices may run an older engine that does not send newer fields yet. */
 function normalizeSession(session: SessionSummary): SessionSummary {
-  return { ...session, queuedMessages: session.queuedMessages ?? [] };
+  return { ...session, queuedMessages: session.queuedMessages ?? [], environment: session.environment ?? null };
 }
 
 function emptyDevice(key: string, name: string, online: boolean): DeviceState {

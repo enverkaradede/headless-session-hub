@@ -92,6 +92,9 @@ const MIGRATIONS: readonly string[] = [
   `ALTER TABLE sessions ADD COLUMN awaiting_reply INTEGER NOT NULL DEFAULT 0;`,
   // v4: messages queued while the session could not take input.
   `ALTER TABLE sessions ADD COLUMN queued_messages TEXT;`,
+  // v5: the test environment a session ran against (dev, next…).
+  `ALTER TABLE sessions ADD COLUMN environment TEXT;
+   CREATE INDEX sessions_environment ON sessions(environment);`,
 ];
 
 /** Launch parameters kept so a closed session can be resumed with the same options. */
@@ -165,6 +168,7 @@ function toSession(row: Row): SessionRow {
     lastMessagePreview: strOrNull(row, "last_message_preview"),
     awaitingReply: num(row, "awaiting_reply") === 1,
     queuedMessages: json<string[]>(row, "queued_messages", []),
+    environment: strOrNull(row, "environment"),
     launch: json<LaunchConfig>(row, "launch", { permissionMode: "default" }),
   };
 }
@@ -226,6 +230,7 @@ const SESSION_COLUMNS: Record<keyof SessionRow, string> = {
   lastMessagePreview: "last_message_preview",
   awaitingReply: "awaiting_reply",
   queuedMessages: "queued_messages",
+  environment: "environment",
   launch: "launch",
 };
 const JSON_SESSION_FIELDS = new Set<keyof SessionRow>(["labels", "usageLimit", "queuedMessages", "launch"]);
@@ -292,6 +297,16 @@ export class Store {
 
   listSessions(limit: number): SessionRow[] {
     return (this.db.prepare("SELECT * FROM sessions ORDER BY last_activity_at DESC LIMIT ?").all(limit) as Row[]).map(toSession);
+  }
+
+  /** Removes a session; its events and requests go with it (ON DELETE CASCADE). */
+  deleteSession(id: string): boolean {
+    return Number(this.db.prepare("DELETE FROM sessions WHERE id = ?").run(id).changes) === 1;
+  }
+
+  /** Sessions labelled with exactly this environment name (renames compare by the stored spelling). */
+  sessionsInEnvironment(environment: string): SessionRow[] {
+    return (this.db.prepare("SELECT * FROM sessions WHERE environment = ?").all(environment) as Row[]).map(toSession);
   }
 
   sessionsWithStatus(statuses: readonly SessionStatus[]): SessionRow[] {

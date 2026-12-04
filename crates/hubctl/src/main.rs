@@ -2,8 +2,8 @@
 //!
 //! Commands:
 //!   hubctl hook <Event> [--from-run]     read a hook payload on stdin, forward it, print the decision
-//!   hubctl run [--name N] [--label L]... [--no-question-hint] -- <claude args>
-//!   hubctl sessions [--status a,b] [--label L] [--json]
+//!   hubctl run [--name N] [--label L]... [--env E] [--no-question-hint] -- <claude args>
+//!   hubctl sessions [--status a,b] [--label L] [--env E] [--json]
 //!   hubctl requests [<session>] [--json]       what each waiting session is asking
 //!   hubctl answer <session> <request> allow|allow-session|deny [--message M]
 //!   hubctl answer <session> <request> --answer <choice> [--answer <choice>]...
@@ -35,6 +35,8 @@ const RUN_HOOKS_ENV: &str = "HUB_RUN_HOOKS";
 const RUN_META_ENV: &str = "HUB_RUN_META";
 /// Set by the engine on every Claude process it starts itself; those are driven through the SDK, not hooks.
 const MANAGED_SESSION_ENV: &str = "HUB_MANAGED_SESSION";
+/// Names the test environment of a run (dev, next…); scripts set it, `hubctl run --env` sets it for them.
+const ENVIRONMENT_ENV: &str = "HUB_ENV";
 const HOOK_EVENTS: [&str; 5] = ["SessionStart", "SessionEnd", "Stop", "Notification", "PermissionRequest"];
 /// `claude -p` cannot use AskUserQuestion, so runs are told how to ask in a way the hub recognises.
 const QUESTION_HINT: &str = "This run is unattended and supervised through Session Hub. If you need a decision or information from the user, finish your reply with exactly one clear question on its own last line, ending with a question mark, and stop.";
@@ -115,6 +117,7 @@ fn hook(event: &str, from_run: bool) -> ExitCode {
         "event": event,
         "entrypoint": env::var("CLAUDE_CODE_ENTRYPOINT").ok(),
         "hubRun": run_meta,
+        "hubEnv": env::var(ENVIRONMENT_ENV).ok(),
         "payload": payload,
     });
     let timeout = if event == "PermissionRequest" { PERMISSION_TIMEOUT } else { STATUS_TIMEOUT };
@@ -174,6 +177,7 @@ fn injected_settings() -> Result<String, String> {
 struct RunArgs {
     name: Option<String>,
     labels: Vec<String>,
+    environment: Option<String>,
     question_hint: bool,
     claude_args: Vec<OsString>,
 }
@@ -181,18 +185,20 @@ struct RunArgs {
 fn parse_run_args(args: Vec<OsString>) -> Result<RunArgs, String> {
     let mut name = None;
     let mut labels = Vec::new();
+    let mut environment = None;
     let mut question_hint = true;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.to_str() {
-            Some("--") => return Ok(RunArgs { name, labels, question_hint, claude_args: iter.collect() }),
+            Some("--") => return Ok(RunArgs { name, labels, environment, question_hint, claude_args: iter.collect() }),
             Some("--no-question-hint") => question_hint = false,
             Some("--name") => name = Some(iter.next().ok_or("--name needs a value")?.to_string_lossy().into_owned()),
             Some("--label") => labels.push(iter.next().ok_or("--label needs a value")?.to_string_lossy().into_owned()),
+            Some("--env") => environment = Some(iter.next().ok_or("--env needs a value")?.to_string_lossy().into_owned()),
             _ => return Err(format!("unexpected argument before --: {}", arg.to_string_lossy())),
         }
     }
-    Err("usage: hubctl run [--name N] [--label L]... [--no-question-hint] -- <claude args>".to_owned())
+    Err("usage: hubctl run [--name N] [--label L]... [--env E] [--no-question-hint] -- <claude args>".to_owned())
 }
 
 /// Adds the question hint, merging with an --append-system-prompt the caller already passed.
@@ -236,12 +242,13 @@ fn final_result(output: &[u8]) -> Option<Value> {
 }
 
 /// Sends cost and usage of a finished JSON run to the hub; best effort.
-fn report_result(result: &Value, meta: &str) {
+fn report_result(result: &Value, meta: &str, environment: Option<&str>) {
     let Some(session_id) = result.get("session_id").and_then(Value::as_str) else { return };
     let envelope = json!({
         "event": "RunResult",
         "entrypoint": "sdk-cli",
         "hubRun": serde_json::from_str::<Value>(meta).ok(),
+        "hubEnv": environment,
         "payload": {
             "session_id": session_id,
             "hook_event_name": "RunResult",
@@ -278,6 +285,11 @@ fn run(args: Vec<OsString>) -> ExitCode {
     let capture = json_output(&claude_args);
     let mut command = Command::new(&claude);
     command.arg("--settings").arg(settings).args(&claude_args).env(RUN_HOOKS_ENV, "1").env(RUN_META_ENV, &meta);
+    // --env wins over an inherited HUB_ENV; the tests the session runs see the same value.
+    let environment = parsed.environment.clone().or_else(|| env::var(ENVIRONMENT_ENV).ok());
+    if let Some(name) = &environment {
+        command.env(ENVIRONMENT_ENV, name);
+    }
     if capture {
         command.stdout(Stdio::piped());
     }
@@ -313,7 +325,7 @@ fn run(args: Vec<OsString>) -> ExitCode {
         }
     };
     if let Some(result) = final_result(&captured) {
-        report_result(&result, &meta);
+        report_result(&result, &meta, environment.as_deref());
     }
     ExitCode::from(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
 }
@@ -337,6 +349,13 @@ fn print_api(method: &str, path: &str) -> ExitCode {
     }
 }
 
+const SESSIONS_USAGE: &str = "usage: hubctl sessions [--status a,b] [--label L] [--env E] [--json]";
+
+/// Query parameter of a `hubctl sessions` filter flag (--env filters by environment).
+fn sessions_query_key(flag: &str) -> &str {
+    if flag == "--env" { "environment" } else { &flag[2..] }
+}
+
 fn sessions(args: &[String]) -> ExitCode {
     let mut query = Vec::new();
     let mut as_json = false;
@@ -344,15 +363,15 @@ fn sessions(args: &[String]) -> ExitCode {
     while let Some(arg) = iter.next() {
         match (arg.as_str(), arg.as_str() == "--json") {
             (_, true) => as_json = true,
-            ("--status", _) | ("--label", _) => match iter.next() {
-                Some(value) => query.push(format!("{}={}", &arg[2..], encode(value))),
+            ("--status", _) | ("--label", _) | ("--env", _) => match iter.next() {
+                Some(value) => query.push(format!("{}={}", sessions_query_key(arg), encode(value))),
                 None => {
-                    eprintln!("usage: hubctl sessions [--status a,b] [--label L] [--json]");
+                    eprintln!("{SESSIONS_USAGE}");
                     return ExitCode::from(2);
                 }
             },
             _ => {
-                eprintln!("usage: hubctl sessions [--status a,b] [--label L] [--json]");
+                eprintln!("{SESSIONS_USAGE}");
                 return ExitCode::from(2);
             }
         }
@@ -378,7 +397,7 @@ fn strings(args: &[OsString]) -> Vec<String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  hubctl run [--name N] [--label L]... [--no-question-hint] -- <claude args>\n  hubctl sessions [--status a,b] [--label L] [--json]\n  hubctl requests [<session>] [--json]\n  hubctl answer <session> <request> allow|allow-session|deny [--message M]\n  hubctl answer <session> <request> --answer <choice>...\n  hubctl reply <session> <text>\n  hubctl status\n  hubctl hook <Event>"
+        "usage:\n  hubctl run [--name N] [--label L]... [--env E] [--no-question-hint] -- <claude args>\n  hubctl sessions [--status a,b] [--label L] [--env E] [--json]\n  hubctl requests [<session>] [--json]\n  hubctl answer <session> <request> allow|allow-session|deny [--message M]\n  hubctl answer <session> <request> --answer <choice>...\n  hubctl reply <session> <text>\n  hubctl status\n  hubctl hook <Event>"
     );
     ExitCode::from(2)
 }
@@ -429,7 +448,23 @@ mod tests {
         let parsed = parse_run_args(args).expect("valid args");
         assert_eq!(parsed.name.as_deref(), Some("nightly"));
         assert_eq!(parsed.labels, vec!["ci"]);
+        assert_eq!(parsed.environment, None);
         assert_eq!(parsed.claude_args, ["-p", "çalıştır", "--resume"].map(OsString::from).to_vec());
+    }
+
+    #[test]
+    fn parses_the_environment_of_a_run() {
+        let args = ["--env", "next", "--label", "smoke", "--", "-p", "test"].map(OsString::from).to_vec();
+        let parsed = parse_run_args(args).expect("valid args");
+        assert_eq!(parsed.environment.as_deref(), Some("next"));
+        assert_eq!(parsed.labels, vec!["smoke"]);
+        assert!(parse_run_args(vec![OsString::from("--env")]).is_err());
+    }
+
+    #[test]
+    fn maps_the_env_filter_to_the_environment_query() {
+        assert_eq!(sessions_query_key("--env"), "environment");
+        assert_eq!(sessions_query_key("--label"), "label");
     }
 
     #[test]

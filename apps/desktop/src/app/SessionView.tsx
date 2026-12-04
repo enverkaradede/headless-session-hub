@@ -11,6 +11,7 @@ import { hub, timelineKey, useHub } from "../lib/store";
 import { Button, Chip, Select, StatusDot, TextArea } from "../ui/kit";
 import { useToasts } from "../ui/toasts";
 import { CommandPalette, useCommandPalette } from "./CommandPalette";
+import { EnvironmentPicker } from "./EnvironmentPicker";
 import { PermissionCard, QuestionCard } from "./RequestCards";
 import { SubagentPane } from "./SubagentPane";
 import { buildSubagentIndex } from "./subagents";
@@ -129,7 +130,7 @@ function SessionHeader({ session, device, deviceName, canOperate }: { session: S
     }
   };
   return (
-    <header className="relative border-b border-white/[0.05] bg-harbor-900/30 backdrop-blur-xl">
+    <header className="relative z-20 border-b border-white/[0.05] bg-harbor-900/30 backdrop-blur-xl">
       <div data-tauri-drag-region className="h-[38px]" />
       <div className="mx-auto flex max-w-[860px] items-start gap-4 px-8 pb-4">
         <div className="min-w-0 flex-1">
@@ -137,6 +138,7 @@ function SessionHeader({ session, device, deviceName, canOperate }: { session: S
             <StatusDot tone={STATUS_TONE[session.status]} />
             <h1 className="truncate font-display text-[20px] font-semibold tracking-tight">{session.name}</h1>
             <Chip tone={ATTENTION.has(session.status) ? "beacon" : session.status === "error" ? "rose" : session.status === "done" ? "jade" : "neutral"}>{STATUS_LABEL[session.status]}</Chip>
+            <EnvironmentPicker session={session} device={device} canOperate={canOperate} />
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-500">
             {deviceName && <span className="text-harbor-300">{deviceName}</span>}

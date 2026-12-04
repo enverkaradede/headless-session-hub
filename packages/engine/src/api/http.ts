@@ -75,7 +75,8 @@ export class LocalApi {
         handle: (_m, _b, url) => {
           const status = url.searchParams.get("status");
           const label = url.searchParams.get("label");
-          return call("sessions.list", { ...(status ? { status: status.split(",") } : {}), ...(label ? { label } : {}) });
+          const environment = url.searchParams.get("environment");
+          return call("sessions.list", { ...(status ? { status: status.split(",") } : {}), ...(label ? { label } : {}), ...(environment ? { environment } : {}) });
         },
       },
       { method: "POST", pattern: /^\/v1\/sessions$/, handle: (_m, body) => call("sessions.start", body) },
@@ -111,6 +112,7 @@ export class LocalApi {
       },
       { method: "POST", pattern: new RegExp(`^/v1/sessions/${UUID_SEGMENT}/stop$`), handle: (m) => call("sessions.stop", { sessionId: m[1] }) },
       { method: "DELETE", pattern: new RegExp(`^/v1/sessions/${UUID_SEGMENT}/queue$`), handle: (m) => call("sessions.clearQueue", { sessionId: m[1] }) },
+      { method: "DELETE", pattern: new RegExp(`^/v1/sessions/${UUID_SEGMENT}$`), handle: (m) => call("sessions.delete", { sessionId: m[1] }) },
       { method: "POST", pattern: /^\/v1\/hooks$/, handle: (_m, body, _u, signal) => this.compat.handle(HookEnvelope.parse(body), signal) },
     ];
   }

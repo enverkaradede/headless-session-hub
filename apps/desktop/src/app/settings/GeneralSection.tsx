@@ -210,8 +210,13 @@ function LoginHelp({ profiles, platform, claudePath }: { profiles: ClaudeProfile
   if (profiles.length === 0) return null;
   return (
     <div className="space-y-2 rounded-xl border border-beacon-400/25 bg-beacon-400/[0.06] p-3.5 text-[12.5px] text-beacon-200">
-      <div className="flex items-center gap-2 font-medium">
-        <KeyRound className="size-4" /> Giriş yapılmamış profil var. Terminalde bu komutu çalıştır, açılan Claude'da <span className="font-mono">/login</span> yaz, sonra "Girişleri kontrol et"e bas.
+      {/* One text block next to the icon: loose text beside a <span> in a flex row becomes separate, misaligned flex items. */}
+      <div className="flex items-start gap-2 font-medium">
+        <KeyRound className="mt-0.5 size-4 shrink-0" />
+        <p className="min-w-0 leading-relaxed">
+          Giriş yapılmamış profil var. Terminalde bu komutu çalıştır, açılan Claude'da <span className="rounded bg-harbor-950/60 px-1 font-mono text-[11.5px] text-ink-50">/login</span> yaz, sonra
+          "Girişleri kontrol et"e bas.
+        </p>
       </div>
       {profiles.map((profile) => {
         const command = loginCommand(profile.configDir, platform, claudePath);

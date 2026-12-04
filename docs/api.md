@@ -22,7 +22,8 @@ Errors use the body `{ "error": { "code", "message" } }`:
 |---|---|---|
 | `GET /v1/health` | – | `{ ok: true }` |
 | `GET /v1/info` | – | engine info: version, claude version, auth per profile |
-| `GET /v1/sessions` | `?status=a,b&label=x` | `SessionSummary[]` |
+| `GET /v1/sessions` | `?status=a,b&label=x&environment=dev` | `SessionSummary[]` |
+| `DELETE /v1/sessions/:id` | – | `{ sessionId }`; 409 while the hub's own process runs |
 | `POST /v1/sessions` | `StartSessionParams` (below) | `SessionSummary` |
 | `GET /v1/sessions/:id` | – | `SessionSummary` |
 | `PATCH /v1/sessions/:id` | `{ name?, labels? }` | `SessionSummary` |
@@ -114,8 +115,8 @@ A queue service stops its queue on `session.usage_limit`.
 ## hubctl
 
 ```bash
-hubctl run [--name N] [--label L]... [--no-question-hint] -- <claude args>   # instead of `claude`
-hubctl sessions [--status waiting_input,waiting_permission] [--label ci] [--json]
+hubctl run [--name N] [--label L]... [--env E] [--no-question-hint] -- <claude args>   # instead of `claude`
+hubctl sessions [--status waiting_input,waiting_permission] [--label ci] [--env dev] [--json]
 hubctl requests [<session>] [--json]          # what is being asked: commands, questions, options
 hubctl answer <session> <request> allow|allow-session|deny [--message "why"]
 hubctl answer <session> <request> --answer 2 [--answer "1,3"]...   # one per question; number, label or free text
@@ -129,6 +130,24 @@ Session and request ids accept unique prefixes (e.g. `3f2a`).
 `hubctl run` also tells the model to end with one clear question when it needs you, because `-p` runs
 have no AskUserQuestion tool. Merge or skip this with `--no-question-hint`. With `--output-format json`
 or `stream-json`, it forwards the final result's cost and usage to the hub; output passes through unchanged.
+
+### Environments
+
+A session belongs to at most one environment (`dev`, `next`…), shown as a tab in the app. A script
+names it with `HUB_ENV`, which the hooks forward when the run registers:
+
+```bash
+HUB_ENV=next claude -p "Run the checkout suite"          # installed hooks
+hubctl run --env next -- -p "Run the checkout suite"      # sets HUB_ENV for the run and its tests
+$env:HUB_ENV="next"; claude -p "Run the checkout suite"   # PowerShell
+```
+
+Names are letters, digits, `.`, `_` and `-`, compared case-insensitively; an invalid value is ignored.
+When the working directory belongs to a project (Settings → Projects) that defines the environment,
+the session takes the project's spelling. Sessions started from the app also get that environment's
+variables, copied at start, plus `HUB_ENV`. Values marked secret never reach paired devices and are
+masked in everything that leaves the machine. `sessions.update` with `environment` (or `null`) moves a
+session between environments without touching its variables.
 
 `hubctl run` passes the run's own hooks through `--settings`. If the hooks are also installed globally,
 the global copies step aside for that process, so nothing registers twice.

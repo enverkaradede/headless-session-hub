@@ -1,5 +1,5 @@
-/** Settings: tabs for general, behaviour, integrations, devices (local only) and audit. */
-import { Activity, Cable, ClipboardList, Info, LoaderCircle, MonitorSmartphone, SlidersHorizontal } from "lucide-react";
+/** Settings: tabs for general, projects, behaviour, integrations, devices (local only) and audit. */
+import { Activity, Cable, ClipboardList, FolderKanban, Info, LoaderCircle, MonitorSmartphone, SlidersHorizontal } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useMemo, useState, type ComponentType } from "react";
 import { LOCAL } from "../../lib/ipc";
@@ -11,12 +11,14 @@ import { BehaviourSection } from "./BehaviourSection";
 import { DevicesSection } from "./DevicesSection";
 import { GeneralSection } from "./GeneralSection";
 import { IntegrationsSection } from "./IntegrationsSection";
+import { ProjectsSection } from "./ProjectsSection";
 import { useEngineSettings } from "./useEngineSettings";
 
-type Tab = "general" | "behaviour" | "integrations" | "devices" | "audit" | "about";
+type Tab = "general" | "projects" | "behaviour" | "integrations" | "devices" | "audit" | "about";
 
 const TABS: ReadonlyArray<{ id: Tab; label: string; icon: ComponentType<{ className?: string }>; localOnly?: boolean }> = [
   { id: "general", label: "Genel", icon: SlidersHorizontal },
+  { id: "projects", label: "Projeler", icon: FolderKanban },
   { id: "behaviour", label: "Davranış", icon: Activity },
   { id: "integrations", label: "Entegrasyonlar", icon: Cable },
   { id: "devices", label: "Cihazlar", icon: MonitorSmartphone, localOnly: true },
@@ -85,6 +87,7 @@ export function SettingsView() {
           <AnimatePresence mode="wait">
             <motion.div key={`${device}:${activeTab}`} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }} className="space-y-4">
               {activeTab === "general" && settings && <GeneralSection device={device} settings={settings} update={update} />}
+              {activeTab === "projects" && settings && <ProjectsSection device={device} settings={settings} update={update} />}
               {activeTab === "behaviour" && settings && <BehaviourSection device={device} settings={settings} update={update} />}
               {activeTab === "integrations" && settings && <IntegrationsSection device={device} settings={settings} update={update} />}
               {activeTab === "devices" && <DevicesSection settings={settings} update={update} />}

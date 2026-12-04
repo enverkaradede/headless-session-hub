@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { access, constants, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { AUTH_ENV_VARS, type AuthState, type ClaudeProfile } from "@hub/protocol";
+import { AUTH_ENV_VARS, ENVIRONMENT_ENV_VAR, type AuthState, type ClaudeProfile } from "@hub/protocol";
 import { log } from "./log.ts";
 
 const CLI_TIMEOUT_MS = 20_000;
@@ -112,6 +112,8 @@ export function buildChildEnv(options: ChildEnvOptions): NodeJS.ProcessEnv {
     }
   }
   delete env.CLAUDE_CONFIG_DIR;
+  // The engine's own HUB_ENV (from the shell that started it) must not label every session; only `extra` sets it.
+  delete env[ENVIRONMENT_ENV_VAR];
   for (const [name, value] of Object.entries(options.extra ?? {})) {
     if (AUTH_ENV_VARS.includes(name.toUpperCase())) continue;
     env[name] = value;

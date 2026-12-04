@@ -29,10 +29,11 @@ import {
 } from "@hub/protocol";
 import type { Clock } from "../clock.ts";
 import type { LaunchConfig, SessionRow, Store, StoredRequest } from "../db.ts";
+import { resolveEnvironment, sameEnvironmentName, sessionEnvironment, type EnvironmentRename } from "../environments.ts";
 import { EngineError } from "../errors.ts";
 import type { EventBus, LifecycleSink } from "../events.ts";
 import { log } from "../log.ts";
-import { assertAllowedDirectory } from "../paths.ts";
+import { assertAllowedDirectory, isInside } from "../paths.ts";
 import { parseQuestions, permissionResult, previewToolInput, validateQuestionAnswer } from "../permissions.ts";
 import { InputQueue } from "./input-queue.ts";
 import { ASK_TOOL_HINT, endsWithQuestion } from "./questions.ts";
@@ -145,12 +146,14 @@ export class SessionManager {
     return { ...rest, openRequests, live: this.live.has(row.id) };
   }
 
-  list(filter: { status?: SessionStatus[] | undefined; label?: string | undefined; limit: number }): SessionSummary[] {
+  list(filter: { status?: SessionStatus[] | undefined; label?: string | undefined; environment?: string | undefined; limit: number }): SessionSummary[] {
     const counts = this.deps.store.openRequestCounts();
+    const environment = filter.environment;
     return this.deps.store
       .listSessions(filter.limit)
       .filter((row) => !filter.status || filter.status.includes(row.status))
       .filter((row) => !filter.label || row.labels.includes(filter.label))
+      .filter((row) => !environment || (row.environment !== null && sameEnvironmentName(row.environment, environment)))
       .map((row) => this.summary(row, counts));
   }
 
@@ -178,13 +181,16 @@ export class SessionManager {
     const now = this.deps.clock.now();
     const permissionMode = params.permissionMode ?? settings.defaultPermissionMode;
     const model = params.model ?? settings.defaultModel ?? undefined;
+    // Variables are copied into the launch config: a resume runs with the values the session started with.
+    const environment = params.environment ? resolveEnvironment(settings.projects, cwd, params.environment) : null;
+    const env = sessionEnvironment(environment, params.env);
     const launch: LaunchConfig = {
       permissionMode,
       ...(model ? { model } : {}),
       ...(params.appendSystemPrompt ? { appendSystemPrompt: params.appendSystemPrompt } : {}),
       ...(params.allowedTools ? { allowedTools: params.allowedTools } : {}),
       ...(params.disallowedTools ? { disallowedTools: params.disallowedTools } : {}),
-      ...(params.env ? { env: params.env } : {}),
+      ...(env ? { env } : {}),
       ...(params.maxTurns ? { maxTurns: params.maxTurns } : {}),
       ...(params.maxBudgetUsd ? { maxBudgetUsd: params.maxBudgetUsd } : {}),
       ...(params.waitPolicy ? { waitPolicy: params.waitPolicy } : {}),
@@ -210,11 +216,12 @@ export class SessionManager {
       lastMessagePreview: null,
       awaitingReply: false,
       queuedMessages: [],
+      environment: environment?.name ?? null,
       launch,
     };
     await this.preflight(profile, actor, row.id);
     this.deps.store.insertSession(row);
-    this.audit(actor, "session.start", row.id, null, `cwd=${cwd} profile=${profile.id}`);
+    this.audit(actor, "session.start", row.id, null, `cwd=${cwd} profile=${profile.id}${environment ? ` environment=${environment.name}` : ""}`);
     this.appendTimeline(row.id, "user_message", params.prompt);
     this.launch(row, profile, { kind: "new", prompt: params.prompt });
     const summary = this.get(row.id);
@@ -351,15 +358,48 @@ export class SessionManager {
     return this.get(sessionId);
   }
 
-  update(sessionId: string, patch: { name?: string | undefined; labels?: string[] | undefined }, actor: Actor): SessionSummary {
-    this.requireRow(sessionId);
+  update(sessionId: string, patch: { name?: string | undefined; labels?: string[] | undefined; environment?: string | null | undefined }, actor: Actor): SessionSummary {
+    const row = this.requireRow(sessionId);
     const next: Partial<SessionRow> = {};
     if (patch.name !== undefined) next.name = patch.name || "Untitled session";
     if (patch.labels !== undefined) next.labels = patch.labels;
+    // Relabelling only: the variables a session started with stay as they were.
+    if (patch.environment !== undefined) {
+      next.environment = patch.environment === null ? null : resolveEnvironment(this.deps.settings().projects, row.cwd, patch.environment).name;
+    }
     this.deps.store.updateSession(sessionId, next);
     this.audit(actor, "session.update", sessionId, null, JSON.stringify(Object.keys(next)));
     this.emitSession(sessionId);
     return this.get(sessionId);
+  }
+
+  /**
+   * Deletes a session with its timeline and requests. A process the hub runs must be stopped first, so it
+   * cannot write into a session that no longer exists. An external `claude -p` run that is still going
+   * registers again on its next hook, which is the honest outcome.
+   */
+  delete(sessionId: string, actor: Actor): { sessionId: string } {
+    const row = this.requireRow(sessionId);
+    if (this.live.has(sessionId)) throw new EngineError("CONFLICT", "Stop the session before deleting it");
+    for (const request of this.deps.store.requestsForSession(sessionId)) {
+      if (request.state === "open" || request.state === "deferred") this.cancelRequest(request, actor.id);
+    }
+    this.deps.store.deleteSession(sessionId);
+    this.audit(actor, "session.delete", null, null, `id=${sessionId} name=${row.name} cwd=${row.cwd}`);
+    this.deps.bus.emit({ type: "session.removed", sessionId });
+    return { sessionId };
+  }
+
+  /** Moves the sessions of renamed project environments along, so the old name does not linger as a tab. */
+  renameEnvironments(renames: readonly EnvironmentRename[], actor: Actor): void {
+    for (const rename of renames) {
+      const moved = this.deps.store.sessionsInEnvironment(rename.from).filter((row) => isInside(row.cwd, rename.directory));
+      for (const row of moved) {
+        this.deps.store.updateSession(row.id, { environment: rename.to });
+        this.emitSession(row.id);
+      }
+      if (moved.length > 0) this.audit(actor, "environment.rename", null, null, `${rename.from} -> ${rename.to} sessions=${moved.length}`);
+    }
   }
 
   /** Changes model and/or permission mode: live on a running process, and for every later resume. */

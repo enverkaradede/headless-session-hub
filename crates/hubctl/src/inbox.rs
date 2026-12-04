@@ -78,14 +78,15 @@ pub fn sessions(query: &str, as_json: bool) -> ExitCode {
         println!("No sessions.");
         return ExitCode::SUCCESS;
     }
-    println!("{:<9} {:<20} {:<40} PROJECT", "ID", "STATUS", "NAME");
+    println!("{:<9} {:<20} {:<40} {:<12} PROJECT", "ID", "STATUS", "NAME", "ENV");
     for session in &list {
         let mut status = text(session, "status").to_owned();
         if session.get("awaitingReply").and_then(Value::as_bool) == Some(true) {
             status.push_str(" (reply)");
         }
         let name: String = text(session, "name").chars().take(40).collect();
-        println!("{:<9} {:<20} {:<40} {}", short(text(session, "id")), status, name, last_segment(text(session, "cwd")));
+        let environment = session.get("environment").and_then(Value::as_str).unwrap_or("-");
+        println!("{:<9} {:<20} {:<40} {:<12} {}", short(text(session, "id")), status, name, environment, last_segment(text(session, "cwd")));
     }
     ExitCode::SUCCESS
 }

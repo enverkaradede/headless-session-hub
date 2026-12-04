@@ -1,6 +1,7 @@
 /** Validated RPC dispatch with per-caller authorization and egress masking for peer devices. */
 import { RpcSchemas, type Caller, type EngineEvent, type EngineInfo, type HooksStatus, type RpcMethod, type SessionSummary, type TimelineEvent } from "@hub/protocol";
 import type { z } from "zod";
+import { environmentRenames } from "./environments.ts";
 import { EngineError } from "./errors.ts";
 import { inspectHooks, installHooks, settingsPathFor, uninstallHooks } from "./hooks/install.ts";
 import { maskText, maskValue } from "./masking.ts";
@@ -19,7 +20,17 @@ const READ_METHODS: readonly RpcMethod[] = [
   "hooks.status",
   "audit.list",
 ];
-const SESSION_CONTROL_METHODS: readonly RpcMethod[] = ["sessions.start", "sessions.message", "sessions.answer", "sessions.stop", "sessions.update", "sessions.configure", "sessions.clearQueue", "catalog.list"];
+const SESSION_CONTROL_METHODS: readonly RpcMethod[] = [
+  "sessions.start",
+  "sessions.message",
+  "sessions.answer",
+  "sessions.stop",
+  "sessions.update",
+  "sessions.configure",
+  "sessions.clearQueue",
+  "sessions.delete",
+  "catalog.list",
+];
 const ADMIN_METHODS: readonly RpcMethod[] = ["settings.update", "hooks.install", "hooks.uninstall", "auth.refresh"];
 
 /** What each paired-device access level may call. The local desktop UI may call everything. */
@@ -88,15 +99,19 @@ export class RpcDispatcher {
     "sessions.message": (p, caller) => this.ctx.manager.message(p.sessionId, p.text, actorFor(caller)),
     "sessions.answer": (p, caller) => this.ctx.manager.answer(p.sessionId, p.requestId, p.answer, actorFor(caller)),
     "sessions.stop": (p, caller) => this.ctx.manager.stop(p.sessionId, actorFor(caller)),
-    "sessions.update": (p, caller) => this.ctx.manager.update(p.sessionId, { name: p.name, labels: p.labels }, actorFor(caller)),
+    "sessions.update": (p, caller) => this.ctx.manager.update(p.sessionId, { name: p.name, labels: p.labels, environment: p.environment }, actorFor(caller)),
     "catalog.list": (p) => this.ctx.catalog.list(p),
     "sessions.clearQueue": (p, caller) => this.ctx.manager.clearQueue(p.sessionId, actorFor(caller)),
+    "sessions.delete": (p, caller) => this.ctx.manager.delete(p.sessionId, actorFor(caller)),
     "sessions.configure": (p, caller) => this.ctx.manager.configure(p.sessionId, { model: p.model, permissionMode: p.permissionMode }, actorFor(caller)),
     "settings.get": (_p, caller) => (caller.kind === "local" ? this.ctx.settings.get() : this.ctx.settings.redacted()),
     "settings.update": (p, caller) => {
+      const previous = this.ctx.settings.get();
       const updated = this.ctx.settings.update(p as Partial<EngineSettings>);
       this.ctx.manager.audit(actorFor(caller), "settings.update", null, null, Object.keys(p).join(","));
-      return updated;
+      this.ctx.manager.renameEnvironments(environmentRenames(previous.projects, updated.projects), actorFor(caller));
+      // The answer goes back to the caller: a paired device gets the same redacted view as settings.get.
+      return caller.kind === "local" ? updated : this.ctx.settings.redacted();
     },
     "hooks.status": () => this.hooksStatus(),
     "hooks.install": (p, caller) => this.changeHooks(p.profileId, "install", actorFor(caller)),
@@ -158,6 +173,8 @@ export function peerEvent(event: EngineEvent, summaryOnly: boolean): EngineEvent
   switch (event.type) {
     case "session.upsert":
       return { type: "session.upsert", session: maskValue(event.session) as SessionSummary };
+    case "session.removed":
+      return event;
     case "session.timeline": {
       const masked = maskTimelineForPeer(event.event, summaryOnly);
       return masked ? { type: "session.timeline", event: masked } : null;

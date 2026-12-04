@@ -1,5 +1,16 @@
 # Changelog
 
+## Yayınlanmadı
+
+- **Projeler ve ortamlar.** Ayarlar → Projeler'de bir klasörü proje olarak ekleyip içine dev, next gibi ortamlar tanımlayabilirsin. Her ortamın değişkenleri (ör. `BASE_URL`) o ortamda başlatılan oturuma geçer; `HUB_ENV` de her zaman verilir.
+- Gizli işaretlenen değişkenler eşleşmiş cihazlara gönderilmez ve dışarı çıkan her şeyde maskelenir.
+- Oturum listesinin üstünde ortam sekmeleri var: Tümü, her ortam ve Ortamsız. Başka bir sekmede seni bekleyen bir oturum varsa sekmede turuncu nokta yanar.
+- Script'ler ortamını `HUB_ENV=dev claude -p …` ya da `hubctl run --env dev -- …` ile bildirir. `hubctl sessions --env dev` ortama göre listeler.
+- Oturum başlığından bir oturumu başka bir ortama taşıyabilirsin. Ortamın adını değiştirince o projedeki oturumlar da yeni ada geçer.
+- Oturumlar kenar çubuğundan silinebilir: üzerine gelince saat yerine çöp kutusu çıkar, iki tıkla oturum geçmişiyle birlikte silinir. Çalışan bir oturum önce durdurulmalı. Bir `claude -p` izin kartında bekliyorsa silmek onu serbest bırakır.
+- Ayarlar → Genel'deki "Giriş yapılmamış profil" açıklamasında `/login` çevresindeki yazı kayması düzeldi.
+- Güvenlik: eşleşmiş bir cihaz ayar kaydettiğinde cevap olarak dönen ayarlarda webhook imza anahtarları açık gidiyordu; artık `settings.get` ile aynı şekilde gizleniyor.
+
 ## 0.2.0 — 2026-11-26
 
 - Hook'lar artık Claude oturumlarını bozmuyor. Session Hub taşınır, başka bir klasöre yeniden kurulur ya da kaldırılırsa eski hook'lar her `claude` açılışında "SessionStart hook failed: … hubctl.exe: No such file or directory" hatası veriyordu. Hook komutu artık `hubctl` yoksa sessizce geçiyor.

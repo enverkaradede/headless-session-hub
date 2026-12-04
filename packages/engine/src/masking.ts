@@ -97,6 +97,13 @@ function maskLiterals(text: string, literals: readonly string[]): string {
 }
 
 let processEnvSecrets: readonly string[] = collectEnvSecrets(process.env);
+/** Values the owner marked secret in the settings (environment variables of projects). */
+let configuredSecrets: readonly string[] = [];
+
+/** Replaces the owner-configured secret values; called whenever the settings change. */
+export function setConfiguredSecrets(values: readonly string[]): void {
+  configuredSecrets = [...values].sort((a, b) => b.length - a.length);
+}
 
 /** Re-reads secret env values (call after the environment changes; used by tests). */
 export function refreshEnvSecrets(env: Record<string, string | undefined> = process.env): void {
@@ -106,7 +113,7 @@ export function refreshEnvSecrets(env: Record<string, string | undefined> = proc
 /** Masks secrets in free text. */
 export function maskText(text: string, extraLiterals: readonly string[] = []): string {
   if (text.length === 0) return text;
-  let out = maskLiterals(text, [...extraLiterals, ...processEnvSecrets]);
+  let out = maskLiterals(text, [...extraLiterals, ...configuredSecrets, ...processEnvSecrets]);
   for (const rule of PATTERN_RULES) out = out.replace(rule.re, rule.replace as (substring: string, ...args: string[]) => string);
   out = maskBlockValues(out);
   return maskInlineAssignments(out);
