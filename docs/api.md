@@ -33,6 +33,7 @@ Errors use the body `{ "error": { "code", "message" } }`:
 | `POST /v1/sessions/:id/message` | `{ text }` | `SessionSummary`; never refused for being busy (see [Messages](#messages)) |
 | `POST /v1/sessions/:id/resume` | `{ text? }` | as `message`, default text "Continue where you left off." |
 | `POST /v1/sessions/:id/stop` | – | `SessionSummary`; also drops queued messages |
+| `POST /v1/sessions/:id/queue/send` | – | `SessionSummary`; resumes with the queued messages now |
 | `DELETE /v1/sessions/:id/queue` | – | `SessionSummary`; drops queued messages without sending them |
 | `POST /v1/hooks` | used by `hubctl hook` | hook decision |
 

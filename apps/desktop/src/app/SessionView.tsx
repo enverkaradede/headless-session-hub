@@ -1,12 +1,12 @@
 /** One session: header with status and stats, live timeline, pending request cards and the composer. */
 import type { PendingRequest, RequestAnswer, SessionSummary } from "@hub/protocol";
-import { ArrowUp, CircleAlert, Gauge, Hourglass, ListOrdered, ListPlus, LoaderCircle, MessageCircleQuestion, Play, Square, Tag, Trash2 } from "lucide-react";
+import { ArrowUp, CircleAlert, Gauge, Hourglass, ListOrdered, ListPlus, LoaderCircle, MessageCircleQuestion, Play, Send, Square, Tag, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { PermissionMode } from "@hub/protocol";
 import { ATTENTION, PERMISSION_MODES, STATUS_LABEL, STATUS_TONE, epochToMs, formatCost, formatDateTime, formatTokens, timeAgo } from "../lib/format";
 import { ModelPicker } from "../ui/ModelPicker";
-import { LOCAL, rpc } from "../lib/ipc";
+import { HubError, LOCAL, rpc } from "../lib/ipc";
 import { hub, timelineKey, useHub } from "../lib/store";
 import { Button, Chip, Select, StatusDot, TextArea } from "../ui/kit";
 import { useToasts } from "../ui/toasts";
@@ -295,8 +295,17 @@ function WorkingIndicator() {
 /** What sending does right now; input is never locked, only the outcome changes (as in Claude Code). */
 type SendMode = "answer_card" | "queue" | "live" | "resume";
 
+/**
+ * A claude -p process is mid-turn. Once its turn ended (idle, or a question at the end) it can take no more
+ * input, so a message resumes the session; the engine holds it a few seconds only while the process exits.
+ */
+function externalTurnRunning(session: SessionSummary): boolean {
+  if (session.origin !== "hook" || ["done", "error", "usage_limit"].includes(session.status)) return false;
+  return !(session.status === "idle" || session.awaitingReply);
+}
+
 function sendMode(session: SessionSummary): SendMode {
-  const externallyRunning = session.origin === "hook" && !["done", "error", "usage_limit"].includes(session.status) && !(session.awaitingReply && session.endReason !== null);
+  const externallyRunning = externalTurnRunning(session);
   const cardOpen = session.openRequests > 0 && (session.live || externallyRunning);
   if (cardOpen) return "answer_card";
   if (externallyRunning) return "queue";
@@ -323,7 +332,12 @@ function Composer({ session, device, deviceName, canOperate }: { session: Sessio
   const palette = useCommandPalette({ text, setText, field, sources });
   const mode = sendMode(session);
   const placeholder = !canOperate ? "Bu cihazda salt okunur yetkin var." : session.awaitingReply && mode !== "queue" ? "Cevabını yaz…" : PLACEHOLDER[mode];
-  const button = mode === "queue" ? { label: "Sıraya al", icon: ListPlus } : mode === "resume" ? { label: "Devam ettir", icon: Play } : { label: "Gönder", icon: ArrowUp };
+  const button =
+    mode === "queue"
+      ? { label: "Sıraya al", icon: ListPlus }
+      : mode === "resume" && !session.awaitingReply
+        ? { label: "Devam ettir", icon: Play }
+        : { label: "Gönder", icon: ArrowUp };
 
   const send = async () => {
     const trimmed = text.trim();
@@ -382,6 +396,23 @@ function Composer({ session, device, deviceName, canOperate }: { session: Sessio
 function QueuedMessages({ session, device, canOperate }: { session: SessionSummary; device: string; canOperate: boolean }) {
   const { push } = useToasts();
   const [clearing, setClearing] = useState(false);
+  const [sending, setSending] = useState(false);
+  const sendNow = async () => {
+    setSending(true);
+    try {
+      await rpc(device, "sessions.sendQueued", { sessionId: session.id });
+    } catch (err) {
+      const notAllowed = err instanceof HubError && err.code === "DIRECTORY_NOT_ALLOWED";
+      push("error", notAllowed ? "Bu oturumun klasörü izin listesinde değil. Ayarlar → Genel'den ekle, sonra tekrar gönder." : err instanceof Error ? err.message : "Gönderilemedi");
+    } finally {
+      setSending(false);
+    }
+  };
+  const waitingFor = externalTurnRunning(session)
+    ? "claude -p turunu bitirince gönderilir"
+    : session.origin === "hook" && !session.live
+      ? "claude -p kapanıyor; birkaç saniye içinde gönderilir"
+      : "oturum müsait olunca sırayla gönderilir";
   const clear = async () => {
     setClearing(true);
     try {
@@ -406,11 +437,27 @@ function QueuedMessages({ session, device, canOperate }: { session: SessionSumma
           <div className="mx-auto max-w-[860px] px-8 pt-3">
             <div className="flex items-center gap-2 text-[11.5px] text-ink-400">
               <ListOrdered className="size-3.5 text-beacon-300" />
-              <span>Sırada {session.queuedMessages.length} mesaj · oturum müsait olunca sırayla gönderilir</span>
+              <span>
+                Sırada {session.queuedMessages.length} mesaj · {waitingFor}
+              </span>
               {canOperate && (
-                <Button variant="subtle" size="sm" icon={Trash2} loading={clearing} onClick={() => void clear()} className="ml-auto">
-                  Sırayı temizle
-                </Button>
+                <div className="ml-auto flex items-center gap-1.5">
+                  {!session.live && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={Send}
+                      loading={sending}
+                      onClick={() => void sendNow()}
+                      title="Beklemeden gönder. claude -p süreci gerçekten hâlâ çalışıyorsa oturum burada ayrıca devam eder."
+                    >
+                      Şimdi gönder
+                    </Button>
+                  )}
+                  <Button variant="subtle" size="sm" icon={Trash2} loading={clearing} onClick={() => void clear()}>
+                    Sırayı temizle
+                  </Button>
+                </div>
               )}
             </div>
             <ul className="mt-2 space-y-1.5">

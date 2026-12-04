@@ -2,7 +2,8 @@
 import type { CanUseTool, HookJSONOutput, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
 import { CompatLayer } from "../src/hooks/compat.ts";
-import { ACTOR, hookInput, makeHarness, msg, waitFor } from "./helpers.ts";
+import { EXTERNAL_TURN_SETTLE_MS } from "../src/sessions/manager.ts";
+import { ACTOR, flush, hookInput, makeHarness, msg, waitFor } from "./helpers.ts";
 
 const signal = () => new AbortController().signal;
 
@@ -148,6 +149,70 @@ describe("messages to a running claude -p session (hooks)", () => {
     expect(h.manager.get(sessionId).queuedMessages).toEqual(["later"]);
 
     expect(h.manager.clearQueue(sessionId, ACTOR).queuedMessages).toEqual([]);
+  });
+
+  /** A resumed run that takes the queued text, answers and then waits for more input. */
+  const replyScript = (expected: string) =>
+    async function* (ctx: { nextUserText(): Promise<string | null> }) {
+      expect(await ctx.nextUserText()).toBe(expected);
+      yield msg.result("ok");
+      await ctx.nextUserText();
+    };
+  const askedAndStopped = async (compat: CompatLayer, cwd: string) => {
+    await compat.handle(envelope("SessionStart", cwd), signal());
+    await compat.handle(envelope("Stop", cwd, { last_assistant_message: "Dev Closed'a geçireyim mi?" }), signal());
+  };
+
+  it("delivers a reply to a claude -p question even when SessionEnd never arrives", async () => {
+    const h = makeHarness([replyScript("evet, geçir")]);
+    const compat = new CompatLayer(h.manager, h.clock, () => h.manager.store.loadSettings());
+    await askedAndStopped(compat, h.workDir);
+    expect(h.manager.get(sessionId)).toMatchObject({ status: "waiting_input", awaitingReply: true });
+
+    // Right after the turn the process may still be exiting: the reply waits briefly, then goes in by itself.
+    expect((await h.manager.message(sessionId, "evet, geçir", ACTOR)).queuedMessages).toEqual(["evet, geçir"]);
+    expect(h.fake.calls).toHaveLength(0);
+    h.clock.advance(EXTERNAL_TURN_SETTLE_MS);
+    await waitFor(() => h.fake.calls.length === 1);
+    expect(h.fake.calls[0]?.resume).toBe(sessionId);
+    await waitFor(() => h.manager.get(sessionId).queuedMessages.length === 0 && h.manager.get(sessionId).status === "done");
+  });
+
+  it("resumes at once when the turn ended long enough ago", async () => {
+    const h = makeHarness([replyScript("devam")]);
+    const compat = new CompatLayer(h.manager, h.clock, () => h.manager.store.loadSettings());
+    await askedAndStopped(compat, h.workDir);
+    h.clock.advance(EXTERNAL_TURN_SETTLE_MS);
+    expect((await h.manager.message(sessionId, "devam", ACTOR)).queuedMessages).toEqual([]);
+    await waitFor(() => h.fake.calls.length === 1);
+  });
+
+  it("keeps waiting when the external process starts another turn, and sends on demand", async () => {
+    const h = makeHarness([replyScript("şimdi")]);
+    const compat = new CompatLayer(h.manager, h.clock, () => h.manager.store.loadSettings());
+    await askedAndStopped(compat, h.workDir);
+    await h.manager.message(sessionId, "şimdi", ACTOR);
+    await compat.handle(envelope("SessionStart", h.workDir), signal());
+    h.clock.advance(EXTERNAL_TURN_SETTLE_MS * 3);
+    await flush();
+    expect(h.fake.calls).toHaveLength(0);
+    expect(h.manager.get(sessionId).queuedMessages).toEqual(["şimdi"]);
+
+    await h.manager.sendQueued(sessionId, ACTOR);
+    await waitFor(() => h.fake.calls.length === 1);
+    expect(h.store.auditList(10).some((entry) => entry.action === "session.queue_send_now")).toBe(true);
+  });
+
+  it("ignores a late SessionEnd from the old process once the hub runs the session itself", async () => {
+    const h = makeHarness([replyScript("tamam")]);
+    const compat = new CompatLayer(h.manager, h.clock, () => h.manager.store.loadSettings());
+    await askedAndStopped(compat, h.workDir);
+    h.clock.advance(EXTERNAL_TURN_SETTLE_MS);
+    await h.manager.message(sessionId, "tamam", ACTOR);
+    await waitFor(() => h.manager.get(sessionId).live && h.manager.get(sessionId).status === "done");
+    await compat.handle(envelope("SessionEnd", h.workDir, { reason: "other" }), signal());
+    expect(h.store.timeline(sessionId, 0, 1000).some((event) => event.text.startsWith("Session ended"))).toBe(false);
+    expect(h.manager.get(sessionId).live).toBe(true);
   });
 
   it("drops the queue when the owner stops the session", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loginCommand, modelPreset } from "./format";
+import { loginCommand, modelPreset, noticeText } from "./format";
 
 describe("modelPreset", () => {
   it("keeps aliases and the profile default as they are", () => {
@@ -32,5 +32,17 @@ describe("loginCommand", () => {
       '$env:CLAUDE_CONFIG_DIR="C:\\Users\\Ayşe\\.claude-work"; & "C:\\Users\\Ayşe\\.local\\bin\\claude.exe"',
     );
     expect(loginCommand(null, "win32")).toBe("claude");
+  });
+});
+
+describe("noticeText", () => {
+  it("says in Turkish what to do when queued messages hit the allowlist", () => {
+    expect(noticeText("Queued messages could not be sent: This directory is not in the allowed directories list. Add it in Settings first.")).toMatch(/izin listesinde değil.*Şimdi gönder/);
+    expect(noticeText("Queued messages could not be sent: auth blocked")).toBe("Sıradaki mesajlar gönderilemedi: auth blocked");
+  });
+
+  it("translates the end-of-session notice and leaves unknown notices alone", () => {
+    expect(noticeText("Session ended (other).")).toBe("Oturum bitti (other).");
+    expect(noticeText("Something else")).toBe("Something else");
   });
 });

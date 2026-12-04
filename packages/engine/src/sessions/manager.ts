@@ -48,6 +48,13 @@ const DEFAULT_NAME_CHARS = 60;
 const LIVE_STATUSES: readonly SessionStatus[] = ["starting", "running", "waiting_input", "waiting_permission", "idle"];
 /** Bounds the queue of a session that cannot take input yet; each message is already length-limited. */
 const MAX_QUEUED_MESSAGES = 50;
+/**
+ * How long after a claude -p turn ends (Stop hook) the hub waits for SessionEnd before resuming with queued
+ * messages itself. A finished -p turn can take no more input, so --resume is the only way a reply gets in;
+ * waiting only avoids overlapping the process while it exits. SessionEnd can be lost (Windows hook budget,
+ * a killed process), and a reply must never wait for it forever.
+ */
+export const EXTERNAL_TURN_SETTLE_MS = 20_000;
 const QUEUE_ACTOR: Actor = { id: "queue" };
 
 export type QueryFn = typeof sdkQuery;
@@ -135,6 +142,8 @@ function defaultName(prompt: string): string {
 export class SessionManager {
   private readonly live = new Map<string, LiveSession>();
   private readonly waiters = new Map<string, Waiter>();
+  /** claude -p sessions whose turn ended (Stop) without SessionEnd yet: when, and the timer that sends their queue. */
+  private readonly externalTurnEnds = new Map<string, { at: number; timer: { cancel(): void } }>();
 
   constructor(private readonly deps: ManagerDeps) {}
 
@@ -232,8 +241,8 @@ export class SessionManager {
   /**
    * Sends a message. Input is never refused for being "busy", as in Claude Code itself:
    * - live process: written straight in; an open question/permission card is answered by the message;
-   * - external claude -p process still running: an open permission is answered by it, otherwise it is queued
-   *   and sent when that process ends;
+   * - external claude -p process mid-turn: an open permission is answered by it, otherwise it is queued and
+   *   sent when that process ends, or at the latest EXTERNAL_TURN_SETTLE_MS after its turn ended;
    * - hub process closing: queued and sent once it has closed;
    * - otherwise: resumes the session with it (plus anything queued before).
    */
@@ -251,8 +260,7 @@ export class SessionManager {
       return this.get(sessionId);
     }
     if (live) return this.enqueue(row, text);
-    const externalRunEnded = ["done", "error", "usage_limit"].includes(row.status) || (row.awaitingReply && row.endReason !== null);
-    if (row.origin === "hook" && !externalRunEnded) {
+    if (row.origin === "hook" && !this.externalRunSettled(row)) {
       if (this.supersedeOpenRequests(sessionId, text, actor)) {
         this.appendTimeline(sessionId, "user_message", text);
         return this.get(sessionId);
@@ -260,6 +268,33 @@ export class SessionManager {
       return this.enqueue(row, text);
     }
     return this.resumeWith(row, [...row.queuedMessages, text], actor);
+  }
+
+  /**
+   * Whether a claude -p session can be resumed now: its run ended, or its turn ended long enough ago that the
+   * process can only be exiting. A session at rest with no recorded turn end means the engine restarted since.
+   */
+  private externalRunSettled(row: SessionRow): boolean {
+    if (["done", "error", "usage_limit"].includes(row.status) || (row.awaitingReply && row.endReason !== null)) return true;
+    const atRest = row.status === "idle" || row.awaitingReply;
+    if (!atRest) return false;
+    const turnEnd = this.externalTurnEnds.get(row.id);
+    return !turnEnd || this.deps.clock.now() - turnEnd.at >= EXTERNAL_TURN_SETTLE_MS;
+  }
+
+  /** The owner sends what is queued right away, without waiting for the claude -p process to report its end. */
+  async sendQueued(sessionId: string, actor: Actor): Promise<SessionSummary> {
+    const row = this.requireRow(sessionId);
+    if (row.queuedMessages.length === 0) return this.get(sessionId);
+    if (this.live.has(sessionId)) throw new EngineError("CONFLICT", "The session is closing; its queue is sent as soon as it has closed");
+    this.audit(actor, "session.queue_send_now", sessionId, null, `count=${row.queuedMessages.length}`);
+    this.forgetExternalTurn(sessionId);
+    return this.resumeWith(row, row.queuedMessages, actor);
+  }
+
+  /** True while the hub itself runs this session's Claude process (hooks from an older external process are stale). */
+  isLive(sessionId: string): boolean {
+    return this.live.has(sessionId);
   }
 
   /** Drops queued messages without sending them. */
@@ -486,7 +521,28 @@ export class SessionManager {
     this.patch(sessionId, patch);
   }
 
+  /** A claude -p turn ended: if SessionEnd does not follow in time, the queue is sent anyway. */
+  compatTurnEnded(sessionId: string): void {
+    this.forgetExternalTurn(sessionId);
+    const timer = this.deps.clock.setTimeout(() => {
+      if (this.externalTurnEnds.get(sessionId)?.timer !== timer) return;
+      void this.drainQueue(sessionId);
+    }, EXTERNAL_TURN_SETTLE_MS);
+    this.externalTurnEnds.set(sessionId, { at: this.deps.clock.now(), timer });
+  }
+
+  /** A claude -p turn (re)started: the process is busy again, so its queue waits for the next turn end. */
+  compatTurnStarted(sessionId: string): void {
+    this.forgetExternalTurn(sessionId);
+  }
+
+  private forgetExternalTurn(sessionId: string): void {
+    this.externalTurnEnds.get(sessionId)?.timer.cancel();
+    this.externalTurnEnds.delete(sessionId);
+  }
+
   compatEnd(sessionId: string, reason: string): void {
+    this.forgetExternalTurn(sessionId);
     this.recordExternalEnd(sessionId, reason);
     void this.drainQueue(sessionId);
   }

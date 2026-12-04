@@ -71,8 +71,11 @@ export class CompatLayer {
     if (existing?.origin === "app") return {}; // our own SDK sessions are handled by canUseTool
     const tracked = existing ?? (this.shouldTrack(envelope) ? this.register(envelope, base.data) : null);
     if (!tracked) return {};
+    // The hub already resumed this session itself; late hooks from the earlier external process must not touch it.
+    if (this.manager.isLive(tracked.id)) return {};
     switch (envelope.event) {
       case "SessionStart": {
+        this.manager.compatTurnStarted(tracked.id);
         const model = typeof envelope.payload.model === "string" ? envelope.payload.model : null;
         this.manager.compatUpdate(tracked.id, { status: "running", endReason: null, awaitingReply: false, ...(model ? { model } : {}) });
         return {};
@@ -88,6 +91,7 @@ export class CompatLayer {
         // claude -p cannot use AskUserQuestion, so a question arrives as prose at the end of the turn.
         if (endsWithQuestion(last)) this.manager.markAwaitingReply(tracked.id, last ?? "");
         else this.manager.compatStatus(tracked.id, "idle", null);
+        this.manager.compatTurnEnded(tracked.id);
         return {};
       }
       case "SessionEnd":

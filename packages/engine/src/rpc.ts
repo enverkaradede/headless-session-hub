@@ -29,6 +29,7 @@ const SESSION_CONTROL_METHODS: readonly RpcMethod[] = [
   "sessions.configure",
   "sessions.clearQueue",
   "sessions.delete",
+  "sessions.sendQueued",
   "catalog.list",
 ];
 const ADMIN_METHODS: readonly RpcMethod[] = ["settings.update", "hooks.install", "hooks.uninstall", "auth.refresh"];
@@ -103,6 +104,7 @@ export class RpcDispatcher {
     "catalog.list": (p) => this.ctx.catalog.list(p),
     "sessions.clearQueue": (p, caller) => this.ctx.manager.clearQueue(p.sessionId, actorFor(caller)),
     "sessions.delete": (p, caller) => this.ctx.manager.delete(p.sessionId, actorFor(caller)),
+    "sessions.sendQueued": (p, caller) => this.ctx.manager.sendQueued(p.sessionId, actorFor(caller)),
     "sessions.configure": (p, caller) => this.ctx.manager.configure(p.sessionId, { model: p.model, permissionMode: p.permissionMode }, actorFor(caller)),
     "settings.get": (_p, caller) => (caller.kind === "local" ? this.ctx.settings.get() : this.ctx.settings.redacted()),
     "settings.update": (p, caller) => {

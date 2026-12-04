@@ -123,3 +123,22 @@ export function loginCommand(configDir: string | null, platform: string, claudeP
   const dir = configDir && /\s/.test(configDir) ? `"${configDir}"` : configDir;
   return dir ? `CLAUDE_CONFIG_DIR=${dir} ${exe}` : exe;
 }
+
+const ALLOWLIST_ERROR = "This directory is not in the allowed directories list";
+
+/** Engine notices about the message queue, in Turkish and with what to do; other notices pass through. */
+export function noticeText(text: string): string {
+  const failed = /^Queued messages could not be sent: (.*)$/s.exec(text);
+  if (failed) {
+    const reason = failed[1] ?? "";
+    return reason.startsWith(ALLOWLIST_ERROR)
+      ? "Sıradaki mesajlar gönderilemedi: bu oturumun klasörü izin listesinde değil. Ayarlar → Genel'den ekle, sonra \"Şimdi gönder\"e bas."
+      : `Sıradaki mesajlar gönderilemedi: ${reason}`;
+  }
+  if (text.startsWith("Queued messages were not sent because the run ended with an error or a usage limit")) {
+    return "Oturum hata ya da kullanım sınırıyla bittiği için sıradaki mesajlar gönderilmedi. Devam etmek için yeni bir mesaj yaz.";
+  }
+  const ended = /^Session ended \((.*)\)\.$/.exec(text);
+  if (ended) return `Oturum bitti (${ended[1]}).`;
+  return text;
+}

@@ -6,7 +6,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { memo, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { formatClock, formatCost } from "../lib/format";
+import { formatClock, formatCost, noticeText } from "../lib/format";
 import { SubagentCard } from "./SubagentPane";
 import { handbackReport, isSubagentCall, type SubagentInfo } from "./subagents";
 
@@ -212,7 +212,7 @@ function EventRow({ event }: { event: TimelineEvent }) {
     default:
       return (
         <SystemLine icon={<ChevronRight className="size-3.5" />} tone="muted" ts={event.ts}>
-          {event.text}
+          {event.kind === "notice" ? noticeText(event.text) : event.text}
         </SystemLine>
       );
   }

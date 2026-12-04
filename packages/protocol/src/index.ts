@@ -458,6 +458,8 @@ export const RpcSchemas = {
   "sessions.clearQueue": SessionIdParams,
   /** Removes a session and its timeline. Refused while its process runs; stop it first. Absent from 0.2.x engines. */
   "sessions.delete": SessionIdParams,
+  /** Resumes with the queued messages now instead of waiting for the claude -p process to report its end. */
+  "sessions.sendQueued": SessionIdParams,
   "catalog.list": CatalogParams,
   "settings.get": z.object({}),
   "settings.update": EngineSettings.partial(),
@@ -530,6 +532,7 @@ export interface RpcResults {
   "sessions.configure": SessionSummary;
   "sessions.clearQueue": SessionSummary;
   "sessions.delete": { sessionId: string };
+  "sessions.sendQueued": SessionSummary;
   "catalog.list": Catalog;
   "settings.get": EngineSettings;
   "settings.update": EngineSettings;
