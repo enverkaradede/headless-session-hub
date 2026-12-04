@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 — 2026-12-04
+
+- **Geniş ekran.** Oturum ekranı artık pencerenin genişliğini kullanıyor; sohbet 860 px'te durmuyor, okunabilir bir sınıra (1360 px) kadar yayılıyor.
+- Geniş pencerede bir subagent'ı açınca sağ tarafa yerleşiyor; sohbet yanında daralıp kullanılabilir kalıyor. Dar pencerede eskisi gibi üstte açılır. Panelin sağ üstünde kapatma düğmesi var.
+- Kartı yukarıda kalmış bir subagent kapatılınca artık ekranın dışına uçmuyor; panel yana kayarak çekiliyor.
+- Yeni oturum ekranında, geniş pencerede formun yanında bir bağlam paneli var: proje, izin durumu, ortamın oturuma geçireceği değişkenler (gizliler maskeli), aynı işi script'ten başlatma komutu ve bu dizindeki son oturumlar.
+- Ayarlar → Projeler geniş pencerede proje kartlarını iki sütuna diziyor. Birden fazla proje izin listesinde değilse tek tıkla hepsi eklenebiliyor.
+- Ayarlar → Genel'de her izin verilen dizinin altında kapsadığı projeler görünüyor. Bir projeyi izinsiz bırakacak bir dizini kaldırırken önce soruluyor.
+- Düzeltme: bir dizinin izinli olup olmadığına bakılırken `e2e-old` gibi adı benzeyen bir kardeş dizin de izinli sayılıyordu; Windows yollarında da büyük/küçük harf farkı yanlış uyarı çıkarabiliyordu.
+- Yazı alanındayken ilk Esc yalnızca alandan çıkar; açık subagent paneli ikinci Esc ile kapanır, böylece yarım mesaj kaybolmaz.
+
 ## 0.3.1 — 2026-12-04
 
 - `claude -p` oturumlarında sorulan soruya yazılan cevap artık kuyrukta takılı kalmıyor. Önceden hub, süreç kapanırken gelen SessionEnd sinyalini bekliyordu; bu sinyal kaybolunca (özellikle Windows'ta) cevaplar sonsuza kadar kuyrukta kalıyordu. Artık tur bittikten en fazla 20 saniye sonra cevap oturumu kendiliğinden devam ettiriyor.
