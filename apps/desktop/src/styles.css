@@ -84,6 +84,18 @@ button {
   cursor: default;
 }
 
+/*
+ * The session's reading column: fills the space it is given (a full-screen window as well as a docked
+ * half) and stops only where lines would become too long to follow (SESSION_COLUMN_MAX in lib/layout.ts).
+ * Header, timeline and composer share it; the session view sets one gutter for all of them.
+ */
+.session-column {
+  margin-inline: auto;
+  width: 100%;
+  max-width: 1360px;
+  padding-inline: var(--session-gutter, 2rem);
+}
+
 .scroll-quiet {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--color-ink-500) 40%, transparent) transparent;

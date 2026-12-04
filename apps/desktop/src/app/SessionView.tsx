@@ -2,7 +2,7 @@
 import type { PendingRequest, RequestAnswer, SessionSummary } from "@hub/protocol";
 import { ArrowUp, CircleAlert, Gauge, Hourglass, ListOrdered, ListPlus, LoaderCircle, MessageCircleQuestion, Play, Send, Square, Tag, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import type { PermissionMode } from "@hub/protocol";
 import { ATTENTION, PERMISSION_MODES, STATUS_LABEL, STATUS_TONE, epochToMs, formatCost, formatDateTime, formatTokens, timeAgo } from "../lib/format";
 import { ModelPicker } from "../ui/ModelPicker";
@@ -13,9 +13,11 @@ import { useToasts } from "../ui/toasts";
 import { CommandPalette, useCommandPalette } from "./CommandPalette";
 import { EnvironmentPicker } from "./EnvironmentPicker";
 import { PermissionCard, QuestionCard } from "./RequestCards";
-import { SubagentPane } from "./SubagentPane";
+import { SubagentDockSpacer, SubagentMorphEpoch, SubagentPane, subagentSlotOnScreen } from "./SubagentPane";
 import { buildSubagentIndex } from "./subagents";
 import { Timeline } from "./Timeline";
+import { headerReserve, sessionGutter, subagentLayout } from "../lib/layout";
+import { useElementWidth } from "../ui/useElementWidth";
 
 const NEAR_BOTTOM_PX = 140;
 const EMPTY_REQUESTS: PendingRequest[] = [];
@@ -42,7 +44,22 @@ export function SessionView({ device, sessionId }: { device: string; sessionId: 
   const subagents = useMemo(() => buildSubagentIndex(events ?? []), [events]);
   const [subagentStack, setSubagentStack] = useState<string[]>([]);
   const openIds = useMemo(() => new Set(subagentStack), [subagentStack]);
+  // A pane closing to the main conversation whose card is scrolled out of view slides away instead of
+  // morphing, and the card ↔ pane layoutIds move to a new generation so nothing flies back afterwards.
+  const [detachedClose, setDetachedClose] = useState(false);
+  const [morphEpoch, setMorphEpoch] = useState(0);
   useEffect(() => setSubagentStack([]), [sessionId]);
+  const navigateSubagents = (next: string[]) => {
+    const closing = subagentStack[subagentStack.length - 1];
+    const backToMain = closing !== undefined && !next.includes(closing) && subagents.get(closing)?.parent === null;
+    const detached = backToMain && !subagentSlotOnScreen(closing);
+    setDetachedClose(detached);
+    if (detached) setMorphEpoch((epoch) => epoch + 1);
+    setSubagentStack(next);
+  };
+  const [area, areaWidth] = useElementWidth<HTMLDivElement>();
+  const layout = subagentLayout(areaWidth);
+  const [content, setContent] = useState<HTMLDivElement | null>(null);
 
   // Follow new output unless the owner scrolled up to read.
   useLayoutEffect(() => {
@@ -53,6 +70,17 @@ export function SessionView({ device, sessionId }: { device: string; sessionId: 
   useEffect(() => {
     stickToBottom.current = true;
   }, [sessionId]);
+
+  // Reflow (a pane docking, the window resizing) changes the content height: stay pinned to the end.
+  useEffect(() => {
+    if (!content) return;
+    const observer = new ResizeObserver(() => {
+      const element = scroller.current;
+      if (element && stickToBottom.current) element.scrollTop = element.scrollHeight;
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [content]);
 
   if (!session) {
     return (
@@ -72,49 +100,88 @@ export function SessionView({ device, sessionId }: { device: string; sessionId: 
     }
   };
 
+  const dock = layout.mode === "dock" ? layout : null;
+  const dockWidth = dock?.paneWidth ?? null;
+  // Room the docked pane takes from the chat; the header gives up the same room so their edges stay aligned.
+  const reserved = dock && subagentStack.length > 0 ? dock.reserved : 0;
+  const pane = (
+    <SubagentPane
+      stack={subagentStack}
+      index={subagents}
+      events={events ?? []}
+      onNavigate={navigateSubagents}
+      dockWidth={dockWidth}
+      detachedClose={detachedClose}
+      onClosed={() => setDetachedClose(false)}
+    />
+  );
+
+  const columnStyle = { "--session-gutter": `${sessionGutter(areaWidth)}px` } as CSSProperties;
+
   return (
-    <div className="flex h-full flex-col">
-      <SessionHeader session={session} device={device} deviceName={deviceName} canOperate={canOperate} />
-      <div className="relative min-h-0 flex-1">
-      <SubagentPane stack={subagentStack} index={subagents} events={events ?? []} onNavigate={setSubagentStack} />
-      <div
-        ref={scroller}
-        onScroll={(event) => {
-          const element = event.currentTarget;
-          stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_BOTTOM_PX;
-        }}
-        className="scroll-quiet h-full overflow-y-auto"
-      >
-        <div className="mx-auto max-w-[860px] px-8 pt-4 pb-6">
-          {events === undefined ? (
-            <div className="grid h-40 place-items-center text-ink-400">
-              <LoaderCircle className="size-5 animate-spin" />
+    <SubagentMorphEpoch.Provider value={morphEpoch}>
+      <div className="flex h-full flex-col" style={columnStyle}>
+        <SessionHeader session={session} device={device} deviceName={deviceName} canOperate={canOperate} reserved={headerReserve(areaWidth, reserved)} />
+        {/* Wide screens: an opened subagent docks on the right and the chat makes room; narrow ones overlay the timeline. */}
+        <div ref={area} className="relative flex min-h-0 flex-1">
+          <div className="flex min-w-0 flex-1 flex-col">
+            <div className="relative min-h-0 flex-1">
+              {dockWidth === null && pane}
+              <div
+                ref={scroller}
+                onScroll={(event) => {
+                  const element = event.currentTarget;
+                  stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_BOTTOM_PX;
+                }}
+                className="scroll-quiet h-full overflow-y-auto"
+              >
+                <div ref={setContent} className="session-column pt-4 pb-6">
+                  {events === undefined ? (
+                    <div className="grid h-40 place-items-center text-ink-400">
+                      <LoaderCircle className="size-5 animate-spin" />
+                    </div>
+                  ) : (
+                    <Timeline events={events} subagents={subagents} openIds={openIds} onOpenSubagent={(id) => navigateSubagents([id])} />
+                  )}
+                  <SessionBanners session={session} device={device} canOperate={canOperate} />
+                  <div className="mt-4 space-y-4">
+                    <AnimatePresence initial={false}>
+                      {pending.map((request) =>
+                        request.kind === "question" ? (
+                          <QuestionCard key={request.id} request={request} canAnswer={canOperate} onAnswer={(value) => answer(request, value)} />
+                        ) : (
+                          <PermissionCard key={request.id} request={request} canAnswer={canOperate} onAnswer={(value) => answer(request, value)} />
+                        ),
+                      )}
+                    </AnimatePresence>
+                  </div>
+                  {session.status === "running" || session.status === "starting" ? <WorkingIndicator /> : null}
+                </div>
+              </div>
             </div>
-          ) : (
-            <Timeline events={events} subagents={subagents} openIds={openIds} onOpenSubagent={(id) => setSubagentStack([id])} />
-          )}
-          <SessionBanners session={session} device={device} canOperate={canOperate} />
-          <div className="mt-4 space-y-4">
-            <AnimatePresence initial={false}>
-              {pending.map((request) =>
-                request.kind === "question" ? (
-                  <QuestionCard key={request.id} request={request} canAnswer={canOperate} onAnswer={(value) => answer(request, value)} />
-                ) : (
-                  <PermissionCard key={request.id} request={request} canAnswer={canOperate} onAnswer={(value) => answer(request, value)} />
-                ),
-              )}
-            </AnimatePresence>
+            <Composer session={session} device={device} deviceName={deviceName} canOperate={canOperate} />
           </div>
-          {session.status === "running" || session.status === "starting" ? <WorkingIndicator /> : null}
+          <SubagentDockSpacer width={reserved} />
+          {dockWidth !== null && pane}
         </div>
       </div>
-      </div>
-      <Composer session={session} device={device} deviceName={deviceName} canOperate={canOperate} />
-    </div>
+    </SubagentMorphEpoch.Provider>
   );
 }
 
-function SessionHeader({ session, device, deviceName, canOperate }: { session: SessionSummary; device: string; deviceName: string | null; canOperate: boolean }) {
+function SessionHeader({
+  session,
+  device,
+  deviceName,
+  canOperate,
+  reserved,
+}: {
+  session: SessionSummary;
+  device: string;
+  deviceName: string | null;
+  canOperate: boolean;
+  reserved: number;
+}) {
   const { push } = useToasts();
   const [stopping, setStopping] = useState(false);
   const stoppable = session.live || ["starting", "running", "waiting_input", "waiting_permission", "deferred"].includes(session.status);
@@ -132,40 +199,43 @@ function SessionHeader({ session, device, deviceName, canOperate }: { session: S
   return (
     <header className="relative z-20 border-b border-white/[0.05] bg-harbor-900/30 backdrop-blur-xl">
       <div data-tauri-drag-region className="h-[38px]" />
-      <div className="mx-auto flex max-w-[860px] items-start gap-4 px-8 pb-4">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2.5">
-            <StatusDot tone={STATUS_TONE[session.status]} />
-            <h1 className="truncate font-display text-[20px] font-semibold tracking-tight">{session.name}</h1>
-            <Chip tone={ATTENTION.has(session.status) ? "beacon" : session.status === "error" ? "rose" : session.status === "done" ? "jade" : "neutral"}>{STATUS_LABEL[session.status]}</Chip>
-            <EnvironmentPicker session={session} device={device} canOperate={canOperate} />
-          </div>
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-500">
-            {deviceName && <span className="text-harbor-300">{deviceName}</span>}
-            <span className="max-w-[420px] truncate font-mono text-[11.5px]" title={session.cwd}>
-              {session.cwd}
-            </span>
-            {session.model && <span>{session.model}</span>}
-            <span title={formatDateTime(session.createdAt)}>başladı {timeAgo(session.createdAt)}</span>
-            <span className="flex items-center gap-1 tabular-nums" title="İstemci tarafında hesaplanan tahmin; abonelikte fatura değildir">
-              <Gauge className="size-3.5" />≈{formatCost(session.costUsd)} · {formatTokens(session.inputTokens)}↓ {formatTokens(session.outputTokens)}↑
-            </span>
-            {session.labels.map((label) => (
-              <span key={label} className="flex items-center gap-1 text-ink-400">
-                <Tag className="size-3" />
-                {label}
+      <div className="flex">
+        <div className="session-column flex min-w-0 items-start gap-4 pb-4">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2.5">
+              <StatusDot tone={STATUS_TONE[session.status]} />
+              <h1 className="truncate font-display text-[20px] font-semibold tracking-tight">{session.name}</h1>
+              <Chip tone={ATTENTION.has(session.status) ? "beacon" : session.status === "error" ? "rose" : session.status === "done" ? "jade" : "neutral"}>{STATUS_LABEL[session.status]}</Chip>
+              <EnvironmentPicker session={session} device={device} canOperate={canOperate} />
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-500">
+              {deviceName && <span className="text-harbor-300">{deviceName}</span>}
+              <span className="max-w-[420px] truncate font-mono text-[11.5px]" title={session.cwd}>
+                {session.cwd}
               </span>
-            ))}
+              {session.model && <span>{session.model}</span>}
+              <span title={formatDateTime(session.createdAt)}>başladı {timeAgo(session.createdAt)}</span>
+              <span className="flex items-center gap-1 tabular-nums" title="İstemci tarafında hesaplanan tahmin; abonelikte fatura değildir">
+                <Gauge className="size-3.5" />≈{formatCost(session.costUsd)} · {formatTokens(session.inputTokens)}↓ {formatTokens(session.outputTokens)}↑
+              </span>
+              {session.labels.map((label) => (
+                <span key={label} className="flex items-center gap-1 text-ink-400">
+                  <Tag className="size-3" />
+                  {label}
+                </span>
+              ))}
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-col items-end gap-2">
+            {stoppable && canOperate && (
+              <Button variant="danger" icon={Square} loading={stopping} onClick={() => void stop()}>
+                Durdur
+              </Button>
+            )}
+            {canOperate && <SessionControls session={session} device={device} />}
           </div>
         </div>
-        <div className="flex shrink-0 flex-col items-end gap-2">
-          {stoppable && canOperate && (
-            <Button variant="danger" icon={Square} loading={stopping} onClick={() => void stop()}>
-              Durdur
-            </Button>
-          )}
-          {canOperate && <SessionControls session={session} device={device} />}
-        </div>
+        <SubagentDockSpacer width={reserved} />
       </div>
     </header>
   );
@@ -366,7 +436,7 @@ function Composer({ session, device, deviceName, canOperate }: { session: Sessio
   return (
     <div className="border-t border-white/[0.05] bg-harbor-900/40 backdrop-blur-xl">
       <QueuedMessages session={session} device={device} canOperate={canOperate} />
-      <div className="mx-auto flex max-w-[860px] items-end gap-3 px-8 py-4">
+      <div className="session-column flex items-end gap-3 py-4">
         <div className="relative flex-1">
           <TextArea
             ref={field}
@@ -434,7 +504,7 @@ function QueuedMessages({ session, device, canOperate }: { session: SessionSumma
           transition={{ type: "spring", stiffness: 500, damping: 38 }}
           className="overflow-hidden"
         >
-          <div className="mx-auto max-w-[860px] px-8 pt-3">
+          <div className="session-column pt-3">
             <div className="flex items-center gap-2 text-[11.5px] text-ink-400">
               <ListOrdered className="size-3.5 text-beacon-300" />
               <span>

@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest";
+import { DOCK_MAX_WIDTH, DOCK_MIN_AREA_WIDTH, DOCK_MIN_WIDTH, MIN_CHAT_WIDTH, SESSION_COLUMN_MAX, headerReserve, sessionGutter, subagentLayout, visibleFraction } from "./layout";
+
+describe("subagentLayout", () => {
+  it("overlays the subagent on the chat when the session area is narrower than the dock threshold", () => {
+    expect(subagentLayout(DOCK_MIN_AREA_WIDTH - 1)).toEqual({ mode: "overlay" });
+    expect(subagentLayout(900)).toEqual({ mode: "overlay" });
+  });
+
+  it("treats an unmeasured area (0) as narrow", () => {
+    expect(subagentLayout(0)).toEqual({ mode: "overlay" });
+  });
+
+  it("docks the subagent beside the chat from the threshold on", () => {
+    const layout = subagentLayout(DOCK_MIN_AREA_WIDTH);
+    expect(layout.mode).toBe("dock");
+  });
+
+  it("keeps the chat at least MIN_CHAT_WIDTH wide whenever it docks", () => {
+    for (let width = DOCK_MIN_AREA_WIDTH; width <= 3200; width += 37) {
+      const layout = subagentLayout(width);
+      if (layout.mode !== "dock") throw new Error(`expected dock at ${width}`);
+      expect(width - layout.reserved).toBeGreaterThanOrEqual(MIN_CHAT_WIDTH);
+    }
+  });
+
+  it("clamps the pane between its minimum and maximum width", () => {
+    const narrow = subagentLayout(DOCK_MIN_AREA_WIDTH);
+    const wide = subagentLayout(3840);
+    if (narrow.mode !== "dock" || wide.mode !== "dock") throw new Error("expected dock");
+    expect(narrow.paneWidth).toBeGreaterThanOrEqual(DOCK_MIN_WIDTH);
+    expect(wide.paneWidth).toBe(DOCK_MAX_WIDTH);
+  });
+
+  it("returns whole pixels so the pane and the reserved space line up exactly", () => {
+    const layout = subagentLayout(1387);
+    if (layout.mode !== "dock") throw new Error("expected dock");
+    expect(Number.isInteger(layout.paneWidth)).toBe(true);
+    expect(Number.isInteger(layout.reserved)).toBe(true);
+    expect(layout.reserved).toBeGreaterThan(layout.paneWidth);
+  });
+});
+
+describe("visibleFraction", () => {
+  const viewport = { top: 100, bottom: 700 };
+
+  it("is 1 for a slot fully inside the viewport", () => {
+    expect(visibleFraction({ top: 200, bottom: 280 }, viewport)).toBe(1);
+  });
+
+  it("is 0 for a slot scrolled above or below the viewport", () => {
+    expect(visibleFraction({ top: -300, bottom: -220 }, viewport)).toBe(0);
+    expect(visibleFraction({ top: 700, bottom: 780 }, viewport)).toBe(0);
+  });
+
+  it("is the share of the slot's height that is on screen when it is cut by an edge", () => {
+    expect(visibleFraction({ top: 60, bottom: 140 }, viewport)).toBe(0.5);
+    expect(visibleFraction({ top: 680, bottom: 760 }, viewport)).toBe(0.25);
+  });
+
+  it("is 0 for a slot without height (not laid out)", () => {
+    expect(visibleFraction({ top: 200, bottom: 200 }, viewport)).toBe(0);
+  });
+});
+
+describe("headerReserve", () => {
+  it("keeps the header full width while the chat column is not capped, so docking never re-wraps it", () => {
+    expect(headerReserve(1328, 581)).toBe(0);
+    expect(headerReserve(SESSION_COLUMN_MAX, 581)).toBe(0);
+  });
+
+  it("gives up only the room beyond the column cap, so header and chat columns share a left edge", () => {
+    expect(headerReserve(SESSION_COLUMN_MAX + 200, 581)).toBe(200);
+    expect(headerReserve(2248, 784)).toBe(784);
+  });
+
+  it("reserves nothing while no pane is docked", () => {
+    expect(headerReserve(2248, 0)).toBe(0);
+  });
+});
+
+describe("sessionGutter", () => {
+  it("grows with the session area between 32 and 64 pixels", () => {
+    expect(sessionGutter(600)).toBe(32);
+    expect(sessionGutter(1328)).toBe(53);
+    expect(sessionGutter(2248)).toBe(64);
+  });
+});

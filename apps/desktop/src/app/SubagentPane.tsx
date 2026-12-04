@@ -1,13 +1,55 @@
 /** Subagent card inside a conversation, and the nested conversation pane it expands into. */
 import type { TimelineEvent } from "@hub/protocol";
-import { ArrowLeft, Bot, ChevronRight, CircleCheck, CircleX, Footprints, LoaderCircle, Maximize2, OctagonX } from "lucide-react";
+import { ArrowLeft, Bot, ChevronRight, CircleCheck, CircleX, Footprints, LoaderCircle, Maximize2, OctagonX, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef } from "react";
 import { formatTokens, timeAgo } from "../lib/format";
+import { DOCK_GAP, visibleFraction } from "../lib/layout";
 import { subagentPath, type SubagentInfo, type SubagentState } from "./subagents";
 import { Timeline } from "./Timeline";
 
 const SPRING = { type: "spring" as const, stiffness: 380, damping: 36, mass: 0.9 };
+/** Below this share on screen, a card is too far out of view to morph back into. */
+const MIN_VISIBLE_TO_MORPH = 0.5;
+const DETACHED_FADE = { duration: 0.22, ease: [0.4, 0, 1, 1] as const };
+
+/** How a pane leaves: `detached` when its card is out of view; `travel` is the room the docked pane held. */
+interface PaneExit {
+  detached: boolean;
+  travel: number | null;
+}
+
+/**
+ * Leaving without a morph. A docked pane is pushed out to the right on the same spring the chat widens with,
+ * so its left edge rides the chat's right edge and the two never overlap. An overlay sinks back and fades.
+ */
+const PANE_VARIANTS = {
+  exit: ({ detached, travel }: PaneExit) => {
+    if (!detached) return {};
+    return travel !== null ? { x: travel, transition: SPRING } : { scale: 0.97, opacity: 0, transition: DETACHED_FADE };
+  },
+};
+
+/**
+ * Generation of the card ↔ pane layoutIds. A pane that left without morphing is still remembered by motion
+ * under its layoutId; the session moves to a new generation then, so no card ever flies in from that ghost.
+ */
+export const SubagentMorphEpoch = createContext(0);
+
+function morphLayoutId(epoch: number, id: string): string {
+  return `subagent-${epoch}-${id}`;
+}
+
+/**
+ * Whether the card a subagent pane came from is on screen enough to morph back into. A card scrolled out of
+ * view has no rectangle worth flying to: the pane would shoot off the top or bottom of the window.
+ */
+export function subagentSlotOnScreen(id: string): boolean {
+  const slot = document.querySelector(`[data-subagent-slot="${CSS.escape(id)}"]`);
+  const viewport = slot?.closest(".overflow-y-auto");
+  if (!slot || !viewport) return false;
+  return visibleFraction(slot.getBoundingClientRect(), viewport.getBoundingClientRect()) >= MIN_VISIBLE_TO_MORPH;
+}
 
 const STATE_STYLE: Record<SubagentState, { label: string; tone: string; icon: React.ReactNode }> = {
   running: { label: "Çalışıyor", tone: "text-harbor-300", icon: <LoaderCircle className="size-3.5 animate-spin" /> },
@@ -49,10 +91,11 @@ function CardBody({ info }: { info: SubagentInfo }) {
 
 /** Collapsed subagent in the parent conversation. Shares its layoutId with the pane it opens. */
 export function SubagentCard({ info, open, onOpen }: { info: SubagentInfo; open: boolean; onOpen: () => void }) {
+  const epoch = useContext(SubagentMorphEpoch);
   if (open) {
     // Keeps the slot's height while the real card is morphed into the pane.
     return (
-      <div className="rounded-2xl border border-dashed border-violet-glow/25 p-3.5 opacity-40">
+      <div data-subagent-slot={info.id} className="rounded-2xl border border-dashed border-violet-glow/25 p-3.5 opacity-40">
         <CardBody info={info} />
       </div>
     );
@@ -60,7 +103,7 @@ export function SubagentCard({ info, open, onOpen }: { info: SubagentInfo; open:
   return (
     <motion.button
       type="button"
-      layoutId={`subagent-${info.id}`}
+      layoutId={morphLayoutId(epoch, info.id)}
       transition={SPRING}
       whileHover={{ y: -2 }}
       whileTap={{ scale: 0.985 }}
@@ -72,18 +115,42 @@ export function SubagentCard({ info, open, onOpen }: { info: SubagentInfo; open:
   );
 }
 
-/** The nested conversation of the top subagent on the stack, overlaid on the session content. */
+/** Holds the room a docked pane needs, growing with the pane's spring so the chat narrows as it opens. */
+export function SubagentDockSpacer({ width }: { width: number }) {
+  return <motion.div aria-hidden className="shrink-0" initial={false} animate={{ width }} transition={SPRING} />;
+}
+
+/** True when Esc belongs to a field first (leave it, close its menu); the pane closes on the next Esc. */
+function escapeBelongsToField(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && target.closest("input, textarea, select, [contenteditable='true']") !== null;
+}
+
+/**
+ * The nested conversation of the top subagent on the stack. With `dockWidth` it docks on the right of the
+ * session area beside the chat, which stays usable; without it, it covers the timeline under a scrim.
+ */
 export function SubagentPane({
   stack,
   index,
   events,
   onNavigate,
+  dockWidth,
+  detachedClose,
+  onClosed,
 }: {
   stack: string[];
   index: Map<string, SubagentInfo>;
   events: readonly TimelineEvent[];
   onNavigate: (stack: string[]) => void;
+  dockWidth: number | null;
+  /** The pane is closing while its card is out of view: leave with a slide instead of the morph. */
+  detachedClose: boolean;
+  /** Called once a closing pane has finished leaving. */
+  onClosed: () => void;
 }) {
+  const docked = dockWidth !== null;
+  const epoch = useContext(SubagentMorphEpoch);
+  const exit: PaneExit = { detached: detachedClose, travel: dockWidth === null ? null : dockWidth + 2 * DOCK_GAP };
   const currentId = stack[stack.length - 1];
   const info = currentId ? index.get(currentId) : undefined;
   const scroller = useRef<HTMLDivElement>(null);
@@ -92,7 +159,7 @@ export function SubagentPane({
   useEffect(() => {
     if (!currentId) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || escapeBelongsToField(event.target)) return;
       event.preventDefault();
       onNavigate(stack.slice(0, -1));
     };
@@ -107,22 +174,29 @@ export function SubagentPane({
   }, [ownEvents, currentId]);
 
   return (
-    <AnimatePresence>
+    <AnimatePresence custom={exit} onExitComplete={onClosed}>
       {info && (
         <>
-          <motion.div
-            key="scrim"
-            className="absolute inset-0 z-20 bg-harbor-950/60 backdrop-blur-[2px]"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => onNavigate([])}
-          />
+          {!docked && (
+            <motion.div
+              key="scrim"
+              className="absolute inset-0 z-20 bg-harbor-950/60 backdrop-blur-[2px]"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => onNavigate([])}
+            />
+          )}
           <motion.section
             key={`pane-${info.id}`}
-            layoutId={`subagent-${info.id}`}
+            layoutId={morphLayoutId(epoch, info.id)}
             transition={SPRING}
-            className="absolute inset-x-6 top-4 bottom-4 z-30 flex flex-col overflow-hidden rounded-3xl border border-violet-glow/25 bg-gradient-to-b from-harbor-850 to-harbor-900 shadow-[0_30px_80px_-30px_rgba(0,0,0,0.9),0_0_60px_-30px_rgba(167,139,250,0.6)]"
+            custom={exit}
+            variants={PANE_VARIANTS}
+            exit="exit"
+            aria-label={`Subagent: ${info.description}`}
+            style={docked ? { top: DOCK_GAP, right: DOCK_GAP, bottom: DOCK_GAP, width: dockWidth } : undefined}
+            className={`absolute z-30 flex flex-col overflow-hidden rounded-3xl border border-violet-glow/25 bg-gradient-to-b from-harbor-850 to-harbor-900 shadow-[0_30px_80px_-30px_rgba(0,0,0,0.9),0_0_60px_-30px_rgba(167,139,250,0.6)] ${docked ? "" : "inset-x-6 top-4 bottom-4"}`}
           >
             <motion.header initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { delay: 0.12 } }} className="border-b border-white/[0.06] px-5 pt-4 pb-3.5">
               <nav className="flex items-center gap-1 text-[12px] text-ink-500">
@@ -157,6 +231,17 @@ export function SubagentPane({
                     </span>
                   </div>
                 </div>
+                <motion.button
+                  type="button"
+                  aria-label="Subagent panelini kapat"
+                  title="Kapat (Esc)"
+                  whileHover={{ scale: 1.06 }}
+                  whileTap={{ scale: 0.93 }}
+                  onClick={() => onNavigate([])}
+                  className="grid size-8 shrink-0 place-items-center rounded-lg text-ink-400 transition-colors hover:bg-white/[0.06] hover:text-ink-50 focus-visible:ring-2 focus-visible:ring-violet-glow/50 focus-visible:outline-none"
+                >
+                  <X className="size-4" />
+                </motion.button>
               </div>
             </motion.header>
             <motion.div ref={scroller} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0, transition: { delay: 0.14, duration: 0.25 } }} className="scroll-quiet flex-1 overflow-y-auto px-6 py-5">
@@ -164,7 +249,7 @@ export function SubagentPane({
               {info.state === "running" && <p className="mt-4 text-[12px] text-harbor-300">Subagent çalışıyor; adımlar canlı akar.</p>}
             </motion.div>
             <footer className="border-t border-white/[0.06] px-5 py-3 text-[11.5px] text-ink-500">
-              Subagent'a doğrudan yazılamaz; yönlendirmek için ana konuşmaya mesaj gönder. Esc ile geri dön.
+              Subagent'a doğrudan yazılamaz; yönlendirmek için {docked ? "soldaki sohbete yaz" : "ana konuşmaya mesaj gönder"}. Esc ile geri dön.
             </footer>
           </motion.section>
         </>
