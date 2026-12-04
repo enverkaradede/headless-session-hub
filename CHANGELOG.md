@@ -1,6 +1,6 @@
 # Changelog
 
-## Yayınlanmadı
+## 0.3.0 — 2026-12-04
 
 - **Projeler ve ortamlar.** Ayarlar → Projeler'de bir klasörü proje olarak ekleyip içine dev, next gibi ortamlar tanımlayabilirsin. Her ortamın değişkenleri (ör. `BASE_URL`) o ortamda başlatılan oturuma geçer; `HUB_ENV` de her zaman verilir.
 - Gizli işaretlenen değişkenler eşleşmiş cihazlara gönderilmez ve dışarı çıkan her şeyde maskelenir.
