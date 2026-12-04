@@ -1,6 +1,6 @@
 # Changelog
 
-## Yayınlanmadı
+## 0.3.1 — 2026-12-04
 
 - `claude -p` oturumlarında sorulan soruya yazılan cevap artık kuyrukta takılı kalmıyor. Önceden hub, süreç kapanırken gelen SessionEnd sinyalini bekliyordu; bu sinyal kaybolunca (özellikle Windows'ta) cevaplar sonsuza kadar kuyrukta kalıyordu. Artık tur bittikten en fazla 20 saniye sonra cevap oturumu kendiliğinden devam ettiriyor.
 - Kuyruğa "Şimdi gönder" düğmesi geldi: beklemeden gönderir.

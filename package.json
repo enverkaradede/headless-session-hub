@@ -1,7 +1,7 @@
 {
   "name": "headless-session-hub",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "packageManager": "pnpm@11.24.0",
   "engines": {
     "node": ">=24"
