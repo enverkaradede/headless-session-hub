@@ -89,7 +89,12 @@ export class LocalApi {
       {
         method: "GET",
         pattern: new RegExp(`^/v1/sessions/${UUID_SEGMENT}/timeline$`),
-        handle: (m, _b, url) => call("sessions.timeline", { sessionId: m[1], afterSeq: Number(url.searchParams.get("after") ?? 0) }),
+        handle: (m, _b, url) =>
+          call("sessions.timeline", {
+            sessionId: m[1],
+            afterSeq: Number(url.searchParams.get("after") ?? 0),
+            ...(url.searchParams.has("before") ? { beforeSeq: Number(url.searchParams.get("before")) } : {}),
+          }),
       },
       { method: "GET", pattern: new RegExp(`^/v1/sessions/${UUID_SEGMENT}/requests$`), handle: (m) => call("sessions.requests", { sessionId: m[1] }) },
       {

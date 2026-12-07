@@ -27,7 +27,7 @@ Errors use the body `{ "error": { "code", "message" } }`:
 | `POST /v1/sessions` | `StartSessionParams` (below) | `SessionSummary` |
 | `GET /v1/sessions/:id` | – | `SessionSummary` |
 | `PATCH /v1/sessions/:id` | `{ name?, labels? }` | `SessionSummary` |
-| `GET /v1/sessions/:id/timeline` | `?after=<seq>` | `TimelineEvent[]` |
+| `GET /v1/sessions/:id/timeline` | `?after=<seq>` pages forward; `?before=<seq>` returns the newest events below that seq (oldest first) | `TimelineEvent[]` |
 | `GET /v1/sessions/:id/requests` | – | `PendingRequest[]` |
 | `POST /v1/sessions/:id/answer` | `{ requestId, answer }` | `PendingRequest` |
 | `POST /v1/sessions/:id/message` | `{ text }` | `SessionSummary`; never refused for being busy (see [Messages](#messages)) |

@@ -89,9 +89,11 @@ export function hookInput(toolUseId: string, toolInput: Record<string, unknown> 
 
 export const SUBSCRIPTION: AuthState = { profileId: "default", method: "subscription", detail: "Subscription", checkedAt: 0 };
 
-export function makeHarness(scripts: Script[], options: { auth?: AuthState; settings?: Partial<EngineSettings> } = {}) {
+export function makeHarness(scripts: Script[], options: { auth?: AuthState; settings?: Partial<EngineSettings>; wrapClock?: (clock: ManualClock) => Clock } = {}) {
   const workDir = realpathSync(mkdtempSync(path.join(tmpdir(), "hub-test-")));
   const clock = new ManualClock();
+  // The clock the engine components see; tests that replay history wrap the manual clock.
+  const engineClock = options.wrapClock ? options.wrapClock(clock) : clock;
   const store = new Store(":memory:");
   const bus = new EventBus();
   const fake = fakeQuery(scripts);
@@ -107,7 +109,7 @@ export function makeHarness(scripts: Script[], options: { auth?: AuthState; sett
   const manager = new SessionManager({
     store,
     bus,
-    clock,
+    clock: engineClock,
     queryFn: fake.queryFn,
     claude,
     lifecycle: { lifecycle: (event, session) => void lifecycle.push({ event, session }) },
@@ -116,6 +118,7 @@ export function makeHarness(scripts: Script[], options: { auth?: AuthState; sett
   return {
     workDir,
     clock,
+    engineClock,
     store,
     bus,
     manager,

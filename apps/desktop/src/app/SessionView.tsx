@@ -1,6 +1,6 @@
 /** One session: header with status and stats, live timeline, pending request cards and the composer. */
 import type { PendingRequest, RequestAnswer, SessionSummary } from "@hub/protocol";
-import { ArrowUp, CircleAlert, Gauge, Hourglass, ListOrdered, ListPlus, LoaderCircle, MessageCircleQuestion, Play, Send, Square, Tag, Trash2 } from "lucide-react";
+import { ArrowUp, ChevronsUp, CircleAlert, Gauge, Hourglass, ListOrdered, ListPlus, LoaderCircle, MessageCircleQuestion, Play, Send, Square, Tag, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import type { PermissionMode } from "@hub/protocol";
@@ -33,6 +33,7 @@ export function useCanOperate(device: string): boolean {
 export function SessionView({ device, sessionId }: { device: string; sessionId: string }) {
   const session = useHub((state) => state.devices[device]?.sessions[sessionId]);
   const events = useHub((state) => state.timelines[timelineKey(device, sessionId)]);
+  const hasOlder = useHub((state) => state.timelineHasOlder[timelineKey(device, sessionId)] ?? false);
   const allRequests = useHub((state) => state.devices[device]?.requests[sessionId] ?? EMPTY_REQUESTS);
   const deviceName = useHub((state) => (device === LOCAL ? null : (state.devices[device]?.name ?? null)));
   const canOperate = useCanOperate(device);
@@ -141,7 +142,10 @@ export function SessionView({ device, sessionId }: { device: string; sessionId: 
                       <LoaderCircle className="size-5 animate-spin" />
                     </div>
                   ) : (
-                    <Timeline events={events} subagents={subagents} openIds={openIds} onOpenSubagent={(id) => navigateSubagents([id])} />
+                    <>
+                      {hasOlder && <OlderEventsButton device={device} sessionId={sessionId} scroller={scroller} />}
+                      <Timeline events={events} subagents={subagents} openIds={openIds} onOpenSubagent={(id) => navigateSubagents([id])} />
+                    </>
                   )}
                   <SessionBanners session={session} device={device} canOperate={canOperate} />
                   <div className="mt-4 space-y-4">
@@ -166,6 +170,35 @@ export function SessionView({ device, sessionId }: { device: string; sessionId: 
         </div>
       </div>
     </SubagentMorphEpoch.Provider>
+  );
+}
+
+/** Loads the page before the first shown event and keeps the reader's place while it is prepended. */
+function OlderEventsButton({ device, sessionId, scroller }: { device: string; sessionId: string; scroller: React.RefObject<HTMLDivElement | null> }) {
+  const { push } = useToasts();
+  const [loading, setLoading] = useState(false);
+  const load = async () => {
+    const element = scroller.current;
+    const fromBottom = element ? element.scrollHeight - element.scrollTop : 0;
+    setLoading(true);
+    try {
+      await hub.loadOlderTimeline(device, sessionId);
+      // Prepending grows the content above the reader; hold the same distance from the bottom.
+      requestAnimationFrame(() => {
+        if (element) element.scrollTop = element.scrollHeight - fromBottom;
+      });
+    } catch (err) {
+      push("error", err instanceof Error ? err.message : "Eski olaylar yüklenemedi");
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <div className="mb-3 flex justify-center">
+      <Button variant="subtle" size="sm" icon={ChevronsUp} loading={loading} onClick={() => void load()}>
+        Daha eski olayları yükle
+      </Button>
+    </div>
   );
 }
 

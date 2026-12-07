@@ -2,6 +2,7 @@
 import { ArrowUpCircle, Download, RotateCcw, Sparkles, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import { updater, useUpdater } from "../lib/updater";
 import { Button } from "../ui/kit";
@@ -38,6 +39,11 @@ export function UpdatePill() {
   );
 }
 
+/**
+ * Rendered into <body>: the sidebar that hosts the pill has a backdrop-filter, which makes it the containing
+ * block of `position: fixed` descendants. Inside it the dialog was centred in the 312 px sidebar and the
+ * session view painted over its buttons.
+ */
 export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const state = useUpdater();
   useEffect(() => {
@@ -50,7 +56,7 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [open, onClose]);
-  return (
+  return createPortal(
     <AnimatePresence>
       {open && (
         <motion.div className="fixed inset-0 z-50 grid place-items-center bg-harbor-950/70 backdrop-blur-sm" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}>
@@ -107,6 +113,7 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }

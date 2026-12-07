@@ -5,6 +5,7 @@ import { Check, ChevronDown, Eye, EyeOff, FolderGit2, FolderKanban, FolderPlus, 
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { draftProblem, environmentCommand, environmentKey, isAllowedDirectory, projectsOf } from "../../lib/environments";
+import { isDeliberateConfirm } from "../../lib/confirm";
 import { LOCAL } from "../../lib/ipc";
 import { useHub } from "../../lib/store";
 import { EnvironmentDot } from "../../ui/EnvironmentChip";
@@ -478,16 +479,32 @@ function IconButton({ label, active = false, onClick, children }: { label: strin
 /** A delete button that asks once more in place: the first click arms it, the second within a few seconds acts. */
 function ConfirmButton({ label, confirmLabel, onConfirm }: { label: string; confirmLabel: string; onConfirm: () => void }) {
   const [armed, setArmed] = useState(false);
+  const armedAt = useRef(0);
   useEffect(() => {
     if (!armed) return;
     const timer = window.setTimeout(() => setArmed(false), CONFIRM_WINDOW_MS);
     return () => window.clearTimeout(timer);
   }, [armed]);
   return armed ? (
-    <Button size="sm" variant="danger" icon={Trash2} onClick={onConfirm}>
+    <Button
+      size="sm"
+      variant="danger"
+      icon={Trash2}
+      onClick={(event) => isDeliberateConfirm({ armedAt: armedAt.current, now: performance.now(), clickCount: event.detail }) && onConfirm()}
+    >
       {confirmLabel}
     </Button>
   ) : (
-    <Button size="sm" variant="subtle" icon={Trash2} aria-label={label} title={label} onClick={() => setArmed(true)} />
+    <Button
+      size="sm"
+      variant="subtle"
+      icon={Trash2}
+      aria-label={label}
+      title={label}
+      onClick={() => {
+        armedAt.current = performance.now();
+        setArmed(true);
+      }}
+    />
   );
 }

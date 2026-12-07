@@ -19,6 +19,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 mod inbox;
+mod spool;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -72,9 +73,35 @@ fn agent(timeout: Duration) -> ureq::Agent {
         .into()
 }
 
-/// One call to the local API. Returns (status, body).
-pub(crate) fn api(method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<(u16, Value), String> {
-    let discovery = discover()?;
+/// Why a call to the local API failed.
+enum SendError {
+    /// No engine took the request (not running, restarting, being updated): it was certainly not processed.
+    Unreachable(String),
+    /// The request may have reached the engine.
+    Failed(String),
+}
+
+impl SendError {
+    fn message(self) -> String {
+        match self {
+            SendError::Unreachable(message) | SendError::Failed(message) => message,
+        }
+    }
+}
+
+/// Whether a transport error means the request never reached an engine. A timeout after connecting does not
+/// count: the engine may have handled the event, and replaying it would record it twice.
+fn is_unreachable(err: &ureq::Error) -> bool {
+    match err {
+        ureq::Error::ConnectionFailed | ureq::Error::HostNotFound => true,
+        ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve) => true,
+        ureq::Error::Io(io_err) => matches!(io_err.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::AddrNotAvailable),
+        _ => false,
+    }
+}
+
+fn send(method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<(u16, Value), SendError> {
+    let discovery = discover().map_err(SendError::Unreachable)?;
     let url = format!("http://127.0.0.1:{}{}", discovery.port, path);
     let auth = format!("Bearer {}", discovery.token);
     let agent = agent(timeout);
@@ -83,10 +110,36 @@ pub(crate) fn api(method: &str, path: &str, body: Option<&Value>, timeout: Durat
         (_, Some(payload)) => agent.post(&url).header("Authorization", &auth).send_json(payload),
         (_, None) => agent.post(&url).header("Authorization", &auth).send_empty(),
     };
-    let mut response = response.map_err(|err| format!("request failed: {err}"))?;
+    let mut response = response.map_err(|err| {
+        let message = format!("request failed: {err}");
+        if is_unreachable(&err) { SendError::Unreachable(message) } else { SendError::Failed(message) }
+    })?;
     let status = response.status().as_u16();
     let value = response.body_mut().read_json::<Value>().unwrap_or(Value::Null);
     Ok((status, value))
+}
+
+/// One call to the local API. Returns (status, body).
+pub(crate) fn api(method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<(u16, Value), String> {
+    send(method, path, body, timeout).map_err(SendError::message)
+}
+
+/// Posts a hook envelope. If no engine is there, keeps it for the engine to replay on its next start;
+/// a PermissionRequest is never kept, since Claude Code needs its answer now (in -p mode it is denied).
+fn deliver_hook(envelope: &Value, timeout: Duration) -> Result<(u16, Value), String> {
+    match send("POST", "/v1/hooks", Some(envelope), timeout) {
+        Ok(answer) => Ok(answer),
+        Err(SendError::Unreachable(reason)) if envelope.get("event").and_then(Value::as_str) != Some("PermissionRequest") => {
+            let spooled = data_dir()
+                .ok_or_else(|| "cannot determine the Session Hub data directory".to_owned())
+                .and_then(|dir| spool::write_event(&dir.join(spool::SPOOL_DIR), envelope, std::time::SystemTime::now(), spool::MAX_SPOOLED_EVENTS));
+            match spooled {
+                Ok(_) => Err(format!("{reason}; kept for Session Hub to pick up when it starts")),
+                Err(spool_err) => Err(format!("{reason}; {spool_err}")),
+            }
+        }
+        Err(err) => Err(err.message()),
+    }
 }
 
 // ── hook ─────────────────────────────────────────────────────────────────────
@@ -121,7 +174,7 @@ fn hook(event: &str, from_run: bool) -> ExitCode {
         "payload": payload,
     });
     let timeout = if event == "PermissionRequest" { PERMISSION_TIMEOUT } else { STATUS_TIMEOUT };
-    match api("POST", "/v1/hooks", Some(&envelope), timeout) {
+    match deliver_hook(&envelope, timeout) {
         Ok((200, decision)) if decision.as_object().is_some_and(|object| !object.is_empty()) => {
             let mut stdout = io::stdout().lock();
             let _ = writeln!(stdout, "{decision}");
@@ -256,7 +309,7 @@ fn report_result(result: &Value, meta: &str, environment: Option<&str>) {
             "modelUsage": result.get("modelUsage").cloned().unwrap_or(Value::Null),
         },
     });
-    if let Err(err) = api("POST", "/v1/hooks", Some(&envelope), RESULT_REPORT_TIMEOUT) {
+    if let Err(err) = deliver_hook(&envelope, RESULT_REPORT_TIMEOUT) {
         eprintln!("hubctl: could not report the run result: {err}");
     }
 }
@@ -431,6 +484,20 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn treats_a_refused_or_failed_connection_as_no_engine() {
+        assert!(super::is_unreachable(&ureq::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))));
+        assert!(super::is_unreachable(&ureq::Error::ConnectionFailed));
+        assert!(super::is_unreachable(&ureq::Error::Timeout(ureq::Timeout::Connect)));
+    }
+
+    #[test]
+    fn does_not_treat_a_timeout_after_connecting_as_no_engine() {
+        // The engine may already have recorded the event; replaying it later would record it twice.
+        assert!(!super::is_unreachable(&ureq::Error::Timeout(ureq::Timeout::Global)));
+        assert!(!super::is_unreachable(&ureq::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset))));
+    }
+
 
     #[test]
     fn global_hooks_ignore_processes_the_hub_started_and_defer_to_run_hooks() {

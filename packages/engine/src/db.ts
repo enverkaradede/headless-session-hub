@@ -331,6 +331,12 @@ export class Store {
     return (this.db.prepare("SELECT * FROM events WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?").all(sessionId, afterSeq, limit) as Row[]).map(toEvent);
   }
 
+  /** The newest `limit` events before `beforeSeq`, oldest first. */
+  timelineBefore(sessionId: string, beforeSeq: number, limit: number): TimelineEvent[] {
+    const rows = this.db.prepare("SELECT * FROM events WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?").all(sessionId, beforeSeq, limit) as Row[];
+    return rows.reverse().map(toEvent);
+  }
+
   purgeEventsBefore(ts: number): number {
     return Number(this.db.prepare("DELETE FROM events WHERE ts < ?").run(ts).changes);
   }

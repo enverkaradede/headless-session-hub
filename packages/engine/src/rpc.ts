@@ -94,7 +94,7 @@ export class RpcDispatcher {
     "engine.info": () => this.ctx.info(),
     "sessions.list": (p) => this.ctx.manager.list(p),
     "sessions.get": (p) => this.ctx.manager.get(p.sessionId),
-    "sessions.timeline": (p) => this.ctx.manager.timeline(p.sessionId, p.afterSeq, p.limit),
+    "sessions.timeline": (p) => this.ctx.manager.timeline(p.sessionId, p),
     "sessions.requests": (p) => this.ctx.manager.requests(p.sessionId),
     "sessions.start": (p, caller) => this.ctx.manager.start(p, actorFor(caller)),
     "sessions.message": (p, caller) => this.ctx.manager.message(p.sessionId, p.text, actorFor(caller)),

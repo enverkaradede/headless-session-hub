@@ -163,7 +163,7 @@ export class CompatLayer {
       const usage = await this.readUsage(row.id, row.cwd, profile);
       if (!usage) return;
       const current = this.manager.store.getSession(row.id);
-      this.manager.compatUpdate(row.id, {
+      this.manager.compatAnnotate(row.id, {
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
         ...(usage.model && !current?.model ? { model: usage.model } : {}),

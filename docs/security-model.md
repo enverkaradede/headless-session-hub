@@ -81,3 +81,11 @@ that machine**, so the design defaults to deny.
 
 `hubctl hook` exits 0 with no output whenever the engine is unreachable or slow. Claude Code then applies
 its own default: in `-p` mode a permission request is **denied**, never allowed.
+
+When the engine is not running at all (the app is closed, restarting or being updated), `hubctl` keeps every
+other hook event (session start, turn end, session end, run result) in `<data dir>/hook-spool/`, one file per
+event, readable by the owner only. The engine replays them in order on its next start, before its API
+accepts requests, with the time each event happened, and deletes each file once handled. A permission
+request is never kept: it was already denied, and there is nothing left to answer. Only a refused or failed
+connection counts as "not running"; an event that may have reached the engine is never kept, so nothing is
+recorded twice. The spool holds at most 5000 events; past that, new events are dropped.

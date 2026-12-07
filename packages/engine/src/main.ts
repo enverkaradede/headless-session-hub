@@ -14,11 +14,12 @@ import { getSessionMessages, query } from "@anthropic-ai/claude-agent-sdk";
 import { PROTOCOL_VERSION, RpcRequestEnvelope, type AuthState, type ClaudeProfile, type EngineInfo, type EngineOutbound } from "@hub/protocol";
 import { LocalApi } from "./api/http.ts";
 import { apiKeySourceIsNonSubscription, authAllowsStart, buildChildEnv, claudeVersion, readAuthState, resolveClaudeExecutable } from "./claude.ts";
-import { systemClock } from "./clock.ts";
+import { ReplayClock, systemClock } from "./clock.ts";
 import { Store } from "./db.ts";
 import { EngineError } from "./errors.ts";
 import { EventBus, type LifecycleSink } from "./events.ts";
 import { CompatLayer, type SessionUsage, type UsageReader } from "./hooks/compat.ts";
+import { HOOK_SPOOL_DIR, drainHookSpool } from "./hooks/spool.ts";
 import { healHooks } from "./hooks/install.ts";
 import { log } from "./log.ts";
 import { peerEvent, RpcDispatcher } from "./rpc.ts";
@@ -188,7 +189,9 @@ async function main(): Promise<void> {
       if (event === "session.error") bus.emit({ type: "notify", title: `${session.name} failed`, body: lastMessage?.slice(0, 200) ?? "Error", sessionId: session.id });
     },
   };
-  const manager = new SessionManager({ store, bus, clock: systemClock, queryFn: query, claude, lifecycle, settings: () => settings.get() });
+  // Hook events kept while the engine was down are replayed at the time they happened (see hooks/spool.ts).
+  const clock = new ReplayClock(systemClock);
+  const manager = new SessionManager({ store, bus, clock, queryFn: query, claude, lifecycle, settings: () => settings.get() });
   manager.recover();
 
   const hubctlPath = values.hubctl ?? null;
@@ -223,7 +226,10 @@ async function main(): Promise<void> {
     neutralDir: path.join(dataDir, "catalog-probe"),
   });
   const rpc = new RpcDispatcher({ manager, settings, info, refreshAuth, hubctlPath, catalog });
-  const compat = new CompatLayer(manager, systemClock, () => settings.get(), usageReader(() => settings.get().allowNonSubscriptionAuth));
+  const compat = new CompatLayer(manager, clock, () => settings.get(), usageReader(() => settings.get().allowNonSubscriptionAuth));
+  // Before the API listens: claude -p runs from while the app was closed land first, and no live hook overtakes them.
+  const spooled = await drainHookSpool(path.join(dataDir, HOOK_SPOOL_DIR), compat, clock, log);
+  if (spooled.replayed > 0 || spooled.skipped > 0) log.info("hook spool replayed", { ...spooled });
   const token = randomBytes(32).toString("hex");
   const api = new LocalApi(token, rpc, compat);
   apiPort = await api.listen(values["api-port"] ? Number(values["api-port"]) : 0);

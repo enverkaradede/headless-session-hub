@@ -1,6 +1,7 @@
 /** Client-side state for every device's sessions, fed by RPC snapshots and pushed engine events. */
 import { useSyncExternalStore } from "react";
-import type { EngineEvent, EngineInfo, PendingRequest, SessionSummary, TimelineEvent } from "@hub/protocol";
+import { TIMELINE_END, type EngineEvent, type EngineInfo, type PendingRequest, type SessionSummary, type TimelineEvent } from "@hub/protocol";
+import { latestPage, prependOlder } from "./timeline";
 import { LOCAL, onEngineEvent, onEngineStatus, onPeersChanged, rpc, shell, type DeviceEvent, type EngineStatus, type PeersState } from "./ipc";
 
 const TIMELINE_PAGE = 2000;
@@ -23,6 +24,8 @@ export interface HubState {
   peers: PeersState | null;
   devices: Record<string, DeviceState>;
   timelines: Record<string, TimelineEvent[]>;
+  /** Timelines whose loaded window may not reach back to the session's first event. */
+  timelineHasOlder: Record<string, boolean>;
   view: View;
   /** A navigation held back until the owner confirms discarding unsaved input. */
   pendingView: View | null;
@@ -38,6 +41,7 @@ class HubStore {
     peers: null,
     devices: { [LOCAL]: emptyDevice(LOCAL, "Bu cihaz", false) },
     timelines: {},
+    timelineHasOlder: {},
     view: { kind: "home" },
     pendingView: null,
   };
@@ -151,15 +155,31 @@ class HubStore {
     }
   }
 
-  /** Loads the timeline and requests of the opened session. */
+  /**
+   * Loads the newest page of the opened session's timeline and its requests. Newest, not first: a long
+   * session's first page ends days before the conversation the owner came to read.
+   */
   async loadSession(device: string, sessionId: string): Promise<void> {
     const key = timelineKey(device, sessionId);
     const [events, requests] = await Promise.all([
-      rpc(device, "sessions.timeline", { sessionId, afterSeq: 0, limit: TIMELINE_PAGE }),
+      rpc(device, "sessions.timeline", { sessionId, beforeSeq: TIMELINE_END, limit: TIMELINE_PAGE }),
       rpc(device, "sessions.requests", { sessionId }),
     ]);
-    this.set({ timelines: { ...this.state.timelines, [key]: events } });
+    const window = latestPage(events, TIMELINE_PAGE);
+    this.set({ timelines: { ...this.state.timelines, [key]: window.events }, timelineHasOlder: { ...this.state.timelineHasOlder, [key]: window.hasOlder } });
     this.patchDevice(device, (state) => ({ ...state, requests: { ...state.requests, [sessionId]: requests } }));
+  }
+
+  /** Prepends the page of events before the first loaded one. */
+  async loadOlderTimeline(device: string, sessionId: string): Promise<void> {
+    const key = timelineKey(device, sessionId);
+    const first = this.state.timelines[key]?.[0];
+    if (!first) return;
+    const older = await rpc(device, "sessions.timeline", { sessionId, beforeSeq: first.seq, limit: TIMELINE_PAGE });
+    const current = this.state.timelines[key];
+    if (!current) return; // closed or removed while loading
+    const window = prependOlder(current, older, TIMELINE_PAGE);
+    this.set({ timelines: { ...this.state.timelines, [key]: window.events }, timelineHasOlder: { ...this.state.timelineHasOlder, [key]: window.hasOlder } });
   }
 
   private onEvent({ device, event }: DeviceEvent): void {
@@ -181,8 +201,10 @@ class HubStore {
           const { [event.sessionId]: _requests, ...requests } = state.requests;
           return { ...state, sessions, requests };
         });
-        const { [timelineKey(device, event.sessionId)]: _timeline, ...timelines } = this.state.timelines;
-        this.set({ timelines });
+        const removedKey = timelineKey(device, event.sessionId);
+        const { [removedKey]: _timeline, ...timelines } = this.state.timelines;
+        const { [removedKey]: _hasOlder, ...timelineHasOlder } = this.state.timelineHasOlder;
+        this.set({ timelines, timelineHasOlder });
         const view = this.state.view;
         // The open session vanished (deleted here or on another device): fall back to home, no guard to ask.
         if (view.kind === "session" && view.device === device && view.sessionId === event.sessionId) this.setView({ kind: "home" }, { force: true });

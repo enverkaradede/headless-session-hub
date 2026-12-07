@@ -170,9 +170,11 @@ export class SessionManager {
     return this.summary(this.requireRow(sessionId));
   }
 
-  timeline(sessionId: string, afterSeq: number, limit: number): TimelineEvent[] {
+  /** One page of a session's events: forward from `afterSeq`, or backward from `beforeSeq` when given. */
+  timeline(sessionId: string, page: { afterSeq: number; beforeSeq?: number | undefined; limit: number }): TimelineEvent[] {
     this.requireRow(sessionId);
-    return this.deps.store.timeline(sessionId, afterSeq, limit);
+    if (page.beforeSeq !== undefined) return this.deps.store.timelineBefore(sessionId, page.beforeSeq, page.limit);
+    return this.deps.store.timeline(sessionId, page.afterSeq, page.limit);
   }
 
   requests(sessionId: string): PendingRequest[] {
@@ -519,6 +521,15 @@ export class SessionManager {
 
   compatUpdate(sessionId: string, patch: Partial<SessionRow>): void {
     this.patch(sessionId, patch);
+  }
+
+  /**
+   * Facts learned about a claude -p session after the fact (token totals read from its transcript). They are
+   * not activity: a run that ended hours ago must not jump to the top of the list as if it had just spoken.
+   */
+  compatAnnotate(sessionId: string, patch: Partial<Pick<SessionRow, "inputTokens" | "outputTokens" | "model">>): void {
+    this.deps.store.updateSession(sessionId, patch);
+    this.emitSession(sessionId);
   }
 
   /** A claude -p turn ended: if SessionEnd does not follow in time, the queue is sent anyway. */

@@ -382,8 +382,17 @@ export const ListSessionsParams = z.object({
 export const TimelineParams = z.object({
   sessionId: z.string().uuid(),
   afterSeq: z.number().int().min(0).default(0),
+  /**
+   * Pages backwards instead: the newest `limit` events with a seq below this, oldest first. Pass
+   * TIMELINE_END for the latest page. Engines before 0.4.1 ignore it and page forward from afterSeq.
+   */
+  beforeSeq: z.number().int().min(1).optional(),
   limit: z.number().int().min(1).max(2000).default(500),
 });
+export type TimelineParams = z.infer<typeof TimelineParams>;
+
+/** `beforeSeq` that asks for the newest page of a timeline. */
+export const TIMELINE_END = Number.MAX_SAFE_INTEGER;
 
 export const AnswerParams = z.object({
   sessionId: z.string().uuid(),

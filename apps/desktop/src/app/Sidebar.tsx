@@ -2,9 +2,10 @@
 import type { SessionSummary } from "@hub/protocol";
 import { Laptop, MessageSquareDashed, Plus, Search, Server, Settings2, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ALL_ENVIRONMENTS, ENVIRONMENT_TONE_CLASS, NO_ENVIRONMENT, environmentTabs, environmentTone, matchesEnvironment, type EnvironmentFilter } from "../lib/environments";
 import { ATTENTION, STATUS_LABEL, STATUS_TONE, baseName, timeAgo } from "../lib/format";
+import { isDeliberateConfirm } from "../lib/confirm";
 import { LOCAL, rpc } from "../lib/ipc";
 import { hub, useHub, type DeviceState } from "../lib/store";
 import { EnvironmentChip, EnvironmentDot } from "../ui/EnvironmentChip";
@@ -246,6 +247,7 @@ function DeleteSessionButton({ session, device }: { session: SessionSummary; dev
   const { push } = useToasts();
   const [armed, setArmed] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const armedAt = useRef(0);
   useEffect(() => {
     if (!armed) return;
     const timer = window.setTimeout(() => setArmed(false), DELETE_CONFIRM_MS);
@@ -272,7 +274,14 @@ function DeleteSessionButton({ session, device }: { session: SessionSummary; dev
       disabled={deleting}
       whileTap={{ scale: 0.92 }}
       transition={{ type: "spring", stiffness: 600, damping: 34 }}
-      onClick={() => (armed ? void remove() : setArmed(true))}
+      onClick={(event) => {
+        if (!armed) {
+          armedAt.current = performance.now();
+          setArmed(true);
+        } else if (isDeliberateConfirm({ armedAt: armedAt.current, now: performance.now(), clickCount: event.detail })) {
+          void remove();
+        }
+      }}
       className={`absolute top-2 right-2 flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-[opacity,colors] focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-beacon-400/60 focus-visible:outline-none ${
         armed ? "bg-rose-glow/15 text-rose-glow opacity-100 ring-1 ring-rose-glow/35" : "text-ink-500 opacity-0 group-hover:opacity-100 hover:bg-white/[0.06] hover:text-ink-50"
       }`}

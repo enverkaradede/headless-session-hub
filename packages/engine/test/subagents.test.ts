@@ -60,7 +60,7 @@ describe("subagent transcript translation", () => {
     ]);
     const session = await h.manager.start({ cwd: h.workDir, prompt: "go" }, ACTOR);
     await waitFor(() => h.manager.get(session.id).status === "done");
-    const statuses = h.manager.timeline(session.id, 0, 100).filter((event) => event.kind === "status").map((event) => event.text);
+    const statuses = h.manager.timeline(session.id, { afterSeq: 0, limit: 100 }).filter((event) => event.kind === "status").map((event) => event.text);
     expect(statuses).toEqual(["Reading files", "Writing summary"]);
     expect(h.fake.calls[0]?.forwardSubagentText).toBe(true);
   });
