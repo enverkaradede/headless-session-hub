@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1 — 2026-12-07
+
+- Uygulama kapalıyken (kapatılmış, yeniden başlıyor ya da güncelleniyor) çalışan `claude -p` oturumları artık kaybolmuyor. `hubctl` o sıradaki olayları bekletiyor; Session Hub açılınca hepsi, gerçekleştikleri saatle birlikte listeye geliyor. İzin istekleri bekletilmez: `-p` modunda o anda zaten reddedilmiş olurlar.
+- Windows'ta güncelleme, o sırada çalışan bir test (`hubctl run` ya da cevap bekleyen bir izin isteği) yüzünden "hubctl.exe yazılamadı" hatasıyla yarıda kalmıyor. Çalışan testler eski kopyayla devam eder.
+- Güncelleme penceresi artık ekranın ortasında açılıyor; sohbet açıkken "İndir ve kur" tıklanabiliyor.
+- Uzun oturumlar en son konuşmadan başlayarak açılıyor. Önceden 2000 olaydan uzun oturumlarda en yeni kısım görünmüyordu; eskiler artık "Daha eski olayları yükle" ile geliyor.
+- Silme düğmeleri çift tıklamayla yanlışlıkla onaylanamıyor; onay ayrı ve bilinçli bir tıklama istiyor.
+- Ayarlar → Denetim'de silme ve kuyruk işlemleri Türkçe görünüyor.
+
 ## 0.4.0 — 2026-12-04
 
 - **Geniş ekran.** Oturum ekranı artık pencerenin genişliğini kullanıyor; sohbet 860 px'te durmuyor, okunabilir bir sınıra (1360 px) kadar yayılıyor.
