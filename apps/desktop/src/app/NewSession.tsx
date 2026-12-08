@@ -232,9 +232,11 @@ export function NewSession() {
         {/* Wide windows: the form keeps its reading width and the folder's context sits beside it. */}
         <div className="flex items-start gap-6">
           <div className="min-w-0 flex-1 space-y-4">
+            {/* The drop frame covers the whole card, edge to edge, with the card's own corners. */}
+            <div className="relative" {...drop.bind}>
+            <DropOverlay visible={drop.dragging} label="Bırak, ilk mesaja eklensin" className="inset-0 rounded-2xl" />
             <Card>
-              <div className="relative space-y-4" {...drop.bind}>
-                <DropOverlay visible={drop.dragging} label="Bırak, ilk mesaja eklensin" />
+              <div className="space-y-4">
                 <div className="relative">
                   <AttachmentTray items={draft.items} onRemove={draft.remove} />
                   <TextArea
@@ -285,6 +287,7 @@ export function NewSession() {
                 </AnimatePresence>
               </div>
             </Card>
+            </div>
 
             {projects.length > 0 && (
               <Card>

@@ -146,7 +146,8 @@ export function useFileDrop(onFiles: (files: File[]) => void, enabled: boolean) 
 }
 
 /** The lit frame over an area while files are dragged onto it. */
-export function DropOverlay({ visible, label = "Bırak, mesaja eklensin" }: { visible: boolean; label?: string }) {
+/** `className` places the frame: inset inside a large area by default, or edge to edge over a card. */
+export function DropOverlay({ visible, label = "Bırak, mesaja eklensin", className = "inset-3 rounded-3xl" }: { visible: boolean; label?: string; className?: string }) {
   return (
     <AnimatePresence>
       {visible && (
@@ -155,7 +156,7 @@ export function DropOverlay({ visible, label = "Bırak, mesaja eklensin" }: { vi
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.15 }}
-          className="pointer-events-none absolute inset-3 z-40 grid place-items-center rounded-3xl border-2 border-dashed border-beacon-400/60 bg-harbor-950/70 backdrop-blur-[2px]"
+          className={`pointer-events-none absolute z-40 grid place-items-center border-2 border-dashed border-beacon-400/60 bg-harbor-950/70 backdrop-blur-[2px] ${className}`}
         >
           <motion.div initial={{ scale: 0.94, y: 6 }} animate={{ scale: 1, y: 0 }} transition={CHIP_SPRING} className="flex flex-col items-center gap-2 text-beacon-200">
             <span className="grid size-11 place-items-center rounded-xl bg-beacon-400/10 ring-1 ring-beacon-400/25">
