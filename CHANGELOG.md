@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 — 2026-12-08
+
+- **Ekler.** Mesaja ve yeni oturuma ekran görüntüsü, görsel, PDF ya da metin dosyası (log, kod, not) eklenebiliyor: ataş düğmesiyle, yapıştırarak ya da sohbetin herhangi bir yerine sürükleyip bırakarak. Raycast gibi pano yöneticilerinin yapıştırdığı görsel yolları da dosyanın kendisi olarak ekleniyor. Claude görselleri ve PDF'leri doğrudan görüyor.
+- Eklere tıklayınca önizleme açılıyor: görsel büyük gösteriliyor, PDF sistemin görüntüleyicisinde, metin dosyası kopyala düğmesiyle. Gönderilmeden önce tepside bekleyen ekler de önizlenebiliyor.
+- Sıraya alınan mesajlar eklerini kaybetmiyor. Açık bir soruya sadece ekran görüntüsü gönderilirse soru cevaplanmış sayılıyor, görüntü arkasından gidiyor.
+- **Durum renkleri.** Çalışan oturum yeşil ve ışıklı, biten oturum gri. Önceden tam tersiydi.
+- **Arşiv.** Son etkinliği 2 günden eski, çalışmayan ve cevap beklemeyen oturumlar listenin altındaki "Arşiv"e taşınıyor. Arama arşivde de arıyor; eski oturumlar "Daha eski oturumları yükle" ile geliyor. Süre Ayarlar → Davranış'tan değiştirilebiliyor.
+- **Saklama süresi.** Ayarlar → Davranış'ta oturumlar sonsuza kadar ya da belirli bir gün sayısı kadar saklanabiliyor. Süre dolan oturum geçmişiyle birlikte siliniyor; çalışan ve senden cevap bekleyen oturumlar hiç silinmiyor. Süre kısaltılınca önce kaç oturumun silineceği soruluyor. Eski "Olay saklama süresi" ayarı kalktı.
+- **`claude -p` prompt'ları** artık oturum geçmişinde görünüyor.
+- **Ortam yakalama.** Ortamını söylemeyen bir `claude -p` çalışmasının ortamı prompt'undan tahmin ediliyor: o ortamın URL'si, iş maddesinin durumu ("State: Next Merged") ya da ortam olarak geçen adı ("next ortamında", "dev'de"). "The next step" gibi sıradan kullanımlar sayılmıyor. Tahmin edilen ortam kesikli çerçeveyle gösteriliyor ve tek tıkla değiştirilebiliyor.
+- Ayarlar → Projeler'de her ortama test edildiği ADO durumları yazılabiliyor (dev ← Resolved, next ← Next Merged).
+- **"Claude'una öğret."** Projeler'de her projenin CLAUDE.md'ye eklenecek bir metni var. Bu metin Claude'a `claude -p` çalışmalarını ortamıyla başlatmasını öğretiyor; ortamı iş maddesinin durumundan seçme kuralı da içinde.
+- **`hubctl run --env next`** artık o ortamın değişkenlerini (gizliler dahil) çalışmaya veriyor. Hub'a ulaşılamazsa yanlış ortama karşı test koşmamak için duruyor. Hub bir çalışmayı cevap üzerine devam ettirdiğinde aynı değişkenler yine veriliyor. Değişkenler eşleşmiş cihazlara hiçbir yetkiyle gitmiyor.
+- Oturum silme: çöp kutusuna hızlı tıklama koruması kaldırıldı. "Sil" beklerken zaman etiketi artık üst üste binmiyor.
+- Eşleşmiş cihazlara ekli metin dosyaları maskelenerek gidiyor; özet modunda hiç ek gitmiyor.
+- Sürüm yayınlama: iki platform aynı anda yayınlandığında güncelleme listesinden (`latest.json`) birinin düşmesi düzeltildi.
+
 ## 0.4.1 — 2026-12-07
 
 - Uygulama kapalıyken (kapatılmış, yeniden başlıyor ya da güncelleniyor) çalışan `claude -p` oturumları artık kaybolmuyor. `hubctl` o sıradaki olayları bekletiyor; Session Hub açılınca hepsi, gerçekleştikleri saatle birlikte listeye geliyor. İzin istekleri bekletilmez: `-p` modunda o anda zaten reddedilmiş olurlar.
