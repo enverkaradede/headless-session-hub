@@ -217,7 +217,8 @@ export function AttachmentTray({ items, onRemove }: { items: readonly PendingAtt
           animate={{ opacity: 1, height: "auto" }}
           exit={{ opacity: 0, height: 0 }}
           transition={CHIP_SPRING}
-          className="flex flex-wrap gap-2 overflow-hidden pb-2"
+          // overflow-hidden runs the height animation; the padding keeps each corner × (6px outside its chip) inside it.
+          className="flex flex-wrap gap-2 overflow-hidden pt-2 pr-2 pb-2"
           aria-label="Ekler"
         >
           <AnimatePresence initial={false}>
