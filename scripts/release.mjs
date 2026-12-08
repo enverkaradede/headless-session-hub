@@ -109,6 +109,9 @@ function releaseExists() {
   }
 }
 
+/** Blocks without using the CPU (a real wait, not a spin loop). */
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 /** Uploads over a flaky connection: a few attempts with a growing pause, then the error. */
 const UPLOAD_ATTEMPTS = 3;
 const UPLOAD_BACKOFF_MS = 5_000;
@@ -120,19 +123,45 @@ function uploadWithRetry(file) {
     } catch (err) {
       if (attempt >= UPLOAD_ATTEMPTS) throw err;
       console.warn(`Upload of ${path.basename(file)} failed (attempt ${attempt}/${UPLOAD_ATTEMPTS}); retrying.`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, UPLOAD_BACKOFF_MS * attempt);
+      pause(UPLOAD_BACKOFF_MS * attempt);
     }
   }
 }
 
-/** Merges with the latest.json already on the release so per-platform builds can be published separately. */
-function existingManifest(workDir) {
+/** The latest.json on the release right now, or null when there is none yet. Each read gets its own folder. */
+function currentManifest() {
+  const dir = mkdtempSync(path.join(tmpdir(), "hub-manifest-"));
   try {
-    gh(["release", "download", tag, "--repo", REPO, "--pattern", "latest.json", "--dir", workDir, "--clobber"], { stdio: "ignore" });
-    return JSON.parse(readFileSync(path.join(workDir, "latest.json"), "utf8"));
+    gh(["release", "download", tag, "--repo", REPO, "--pattern", "latest.json", "--dir", dir, "--clobber"], { stdio: "ignore" });
+    return JSON.parse(readFileSync(path.join(dir, "latest.json"), "utf8"));
   } catch {
     return null;
   }
+}
+
+/**
+ * Writes this machine's platforms into latest.json. Both platforms release at the same time from different
+ * machines, and a write replaces the whole file, so a manifest read at the start would drop what the other
+ * machine wrote meanwhile (0.4.1 lost Windows that way). The manifest is therefore re-read right before each
+ * write, and read again after a pause long enough for a concurrent write to have landed: if this machine's
+ * entries are gone, it writes again.
+ */
+const MANIFEST_ATTEMPTS = 5;
+const MANIFEST_SETTLE_MS = 20_000;
+function publishManifest(entries, notes) {
+  const manifestFile = path.join(workDir, "latest.json");
+  for (let attempt = 1; attempt <= MANIFEST_ATTEMPTS; attempt += 1) {
+    const current = currentManifest();
+    const manifest = { version, notes, pub_date: new Date().toISOString(), platforms: { ...(current?.platforms ?? {}), ...entries } };
+    writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+    uploadWithRetry(manifestFile);
+    pause(MANIFEST_SETTLE_MS);
+    const settled = currentManifest();
+    const lost = Object.entries(entries).filter(([platform, entry]) => settled?.platforms?.[platform]?.signature !== entry.signature);
+    if (lost.length === 0) return settled;
+    console.warn(`latest.json lost ${lost.map(([platform]) => platform).join(", ")} to a concurrent release; writing it again (${attempt}/${MANIFEST_ATTEMPTS}).`);
+  }
+  throw new Error("latest.json kept losing this platform's entry; run pnpm release again");
 }
 
 const { updaters: artifacts, installers } = findArtifacts();
@@ -142,21 +171,17 @@ const workDir = mkdtempSync(path.join(tmpdir(), "hub-release-"));
 if (!releaseExists()) {
   const notesFile = path.join(workDir, "notes.md");
   writeFileSync(notesFile, notes);
-  gh(["release", "create", tag, "--repo", REPO, "--draft", "--title", `Session Hub ${version}`, "--notes-file", notesFile], { stdio: "inherit" });
+  try {
+    gh(["release", "create", tag, "--repo", REPO, "--draft", "--title", `Session Hub ${version}`, "--notes-file", notesFile], { stdio: "inherit" });
+  } catch (err) {
+    // The other machine created it in the same moment; carry on with that one.
+    if (!releaseExists()) throw err;
+  }
 }
 
-const manifest = existingManifest(workDir) ?? { version, notes, pub_date: new Date().toISOString(), platforms: {} };
-manifest.version = version;
-manifest.notes = notes;
-manifest.pub_date = new Date().toISOString();
-for (const artifact of artifacts) {
-  manifest.platforms[artifact.platform] = {
-    signature: artifact.signature,
-    url: `https://github.com/${REPO}/releases/download/${tag}/${encodeURIComponent(artifact.asset)}`,
-  };
-}
-const manifestFile = path.join(workDir, "latest.json");
-writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
+const entries = Object.fromEntries(
+  artifacts.map((artifact) => [artifact.platform, { signature: artifact.signature, url: `https://github.com/${REPO}/releases/download/${tag}/${encodeURIComponent(artifact.asset)}` }]),
+);
 
 // Upload copies under their asset names, so what the manifest points at is exactly what is uploaded.
 const uploads = [...artifacts, ...installers].map(({ file, asset }) => {
@@ -167,8 +192,8 @@ const uploads = [...artifacts, ...installers].map(({ file, asset }) => {
 // Installers first, the manifest last: a manifest that names an asset which never finished uploading would
 // let installs try to download a file that is not there.
 for (const file of uploads) uploadWithRetry(file);
-uploadWithRetry(manifestFile);
-console.log(`Uploaded ${artifacts.map((artifact) => artifact.platform).join(", ")} to ${tag}.`);
+const manifest = publishManifest(entries, notes);
+console.log(`Uploaded ${artifacts.map((artifact) => artifact.platform).join(", ")} to ${tag}; latest.json has ${Object.keys(manifest.platforms).join(", ")}.`);
 
 const assetNames = new Set(JSON.parse(gh(["release", "view", tag, "--repo", REPO, "--json", "assets"])).assets.map((asset) => asset.name));
 const unreachable = Object.entries(manifest.platforms)
