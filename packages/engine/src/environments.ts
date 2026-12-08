@@ -1,5 +1,5 @@
 /** Projects and their environments: which project a directory belongs to, and what a session in an environment gets. */
-import { ENVIRONMENT_ENV_VAR, EnvironmentName, REDACTED_SECRET, type Project, type ProjectEnvironment } from "@hub/protocol";
+import { ENVIRONMENT_ENV_VAR, EnvironmentName, REDACTED_SECRET, type Project, type ProjectEnvironment, type ResolvedEnvironment } from "@hub/protocol";
 import { EngineError } from "./errors.ts";
 import { isInside } from "./paths.ts";
 
@@ -38,21 +38,63 @@ export function parseEnvironmentName(raw: unknown): string | null {
   return parsed.success ? parsed.data : null;
 }
 
-export interface ResolvedEnvironment {
-  /** The defined environment's own spelling when one matches, else the requested name. */
-  name: string;
-  /** Variables of the matching project environment; empty when none is defined. */
-  variables: Record<string, string>;
-  /** False when no project environment of this name exists for the directory. */
-  defined: boolean;
-}
-
 /** Resolves a requested environment name against the project that owns `cwd`. */
 export function resolveEnvironment(projects: readonly Project[], cwd: string, requested: string, platform: NodeJS.Platform = process.platform): ResolvedEnvironment {
   const project = projectForDirectory(projects, cwd, platform);
   const environment = project ? findEnvironment(project, requested) : null;
   if (!environment) return { name: requested, variables: {}, defined: false };
   return { name: environment.name, variables: Object.fromEntries(environment.variables.map((variable) => [variable.name, variable.value])), defined: true };
+}
+
+/**
+ * Shortest variable value that counts as evidence in a prompt: shorter ones ("1", "true", "dev") turn up in
+ * ordinary prose.
+ */
+const MIN_EVIDENCE_LENGTH = 6;
+
+/** What of a variable's value a prompt may quote: the value itself, and the host when it is a URL. */
+function evidenceTokens(value: string): string[] {
+  const normalized = value.trim().toLowerCase();
+  const tokens = normalized.length >= MIN_EVIDENCE_LENGTH ? [normalized] : [];
+  if (URL.canParse(normalized)) {
+    const host = new URL(normalized).hostname;
+    if (host.length >= MIN_EVIDENCE_LENGTH && host !== normalized) tokens.push(host);
+  }
+  return tokens;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** `name` as a word of its own: "next ortamında" and "next'te" name it, "nextjs" and "next-gen" do not. */
+function namesEnvironment(prompt: string, name: string): boolean {
+  return new RegExp(`(?<![\\p{L}\\p{N}_-])${escapeRegExp(name)}(?![\\p{L}\\p{N}_-])`, "iu").test(prompt);
+}
+
+/**
+ * The environment a prompt is about, for a run that did not declare one. A value only one environment of the
+ * project has (its URL, its host, a test account) decides first; failing that, the one environment named as a
+ * word. Anything ambiguous is no answer: the session stays unassigned rather than filed under a wrong guess.
+ */
+export function inferEnvironment(projects: readonly Project[], cwd: string, prompt: string, platform: NodeJS.Platform = process.platform): string | null {
+  const project = projectForDirectory(projects, cwd, platform);
+  if (!project || project.environments.length === 0 || prompt.trim() === "") return null;
+  const owners = new Map<string, Set<string>>();
+  for (const environment of project.environments) {
+    for (const variable of environment.variables) {
+      for (const token of evidenceTokens(variable.value)) owners.set(token, (owners.get(token) ?? new Set()).add(environment.name));
+    }
+  }
+  const text = prompt.toLowerCase();
+  const byValue = new Set<string>();
+  for (const [token, environments] of owners) {
+    const [only] = environments;
+    if (environments.size === 1 && only && text.includes(token)) byValue.add(only);
+  }
+  if (byValue.size > 0) return byValue.size === 1 ? ([...byValue][0] ?? null) : null;
+  const named = project.environments.filter((environment) => namesEnvironment(prompt, environment.name));
+  return named.length === 1 ? (named[0]?.name ?? null) : null;
 }
 
 /** Environment for a session's child process: project variables, then explicit ones, then HUB_ENV. */

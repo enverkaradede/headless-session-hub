@@ -1,7 +1,7 @@
 /** Validated RPC dispatch with per-caller authorization and egress masking for peer devices. */
 import { RpcSchemas, type Caller, type EngineEvent, type EngineInfo, type HooksStatus, type RpcMethod, type SessionSummary, type TimelineEvent } from "@hub/protocol";
 import type { z } from "zod";
-import { environmentRenames } from "./environments.ts";
+import { environmentRenames, resolveEnvironment } from "./environments.ts";
 import { EngineError } from "./errors.ts";
 import { inspectHooks, installHooks, settingsPathFor, uninstallHooks } from "./hooks/install.ts";
 import { maskText, maskValue } from "./masking.ts";
@@ -32,7 +32,9 @@ const SESSION_CONTROL_METHODS: readonly RpcMethod[] = [
   "sessions.sendQueued",
   "catalog.list",
 ];
-const ADMIN_METHODS: readonly RpcMethod[] = ["settings.update", "hooks.install", "hooks.uninstall", "auth.refresh"];
+/** Hands out secret variable values: for runs on this machine only, never for a paired device at any level. */
+const LOCAL_ONLY_METHODS: readonly RpcMethod[] = ["environments.resolve"];
+const ADMIN_METHODS: readonly RpcMethod[] = ["settings.update", "sessions.expiredCount", "hooks.install", "hooks.uninstall", "auth.refresh"];
 
 /** What each paired-device access level may call. The local desktop UI may call everything. */
 export const PEER_ACCESS_METHODS: Record<PeerAccess, ReadonlySet<RpcMethod>> = {
@@ -41,7 +43,7 @@ export const PEER_ACCESS_METHODS: Record<PeerAccess, ReadonlySet<RpcMethod>> = {
   full: new Set([...READ_METHODS, ...SESSION_CONTROL_METHODS, ...ADMIN_METHODS]),
 };
 /** hubctl, hooks and automations on this machine: read and drive sessions, no settings. */
-const API_METHODS = new Set<RpcMethod>([...READ_METHODS, ...SESSION_CONTROL_METHODS]);
+const API_METHODS = new Set<RpcMethod>([...READ_METHODS, ...SESSION_CONTROL_METHODS, ...LOCAL_ONLY_METHODS]);
 
 export function callerMayInvoke(caller: Caller, method: RpcMethod): boolean {
   if (caller.kind === "local") return true;
@@ -106,12 +108,21 @@ export class RpcDispatcher {
     "sessions.delete": (p, caller) => this.ctx.manager.delete(p.sessionId, actorFor(caller)),
     "sessions.sendQueued": (p, caller) => this.ctx.manager.sendQueued(p.sessionId, actorFor(caller)),
     "sessions.configure": (p, caller) => this.ctx.manager.configure(p.sessionId, { model: p.model, permissionMode: p.permissionMode }, actorFor(caller)),
+    "sessions.expiredCount": (p) => this.ctx.manager.expiredCount(p.days),
+    "environments.resolve": (p, caller) => {
+      const resolved = resolveEnvironment(this.ctx.settings.get().projects, p.cwd, p.environment);
+      // Names only: the values are what this call hands out, the audit log must not keep them.
+      this.ctx.manager.audit(actorFor(caller), "environment.resolve", null, null, `environment=${resolved.name} defined=${resolved.defined} cwd=${p.cwd} variables=${Object.keys(resolved.variables).join(",")}`);
+      return resolved;
+    },
     "settings.get": (_p, caller) => (caller.kind === "local" ? this.ctx.settings.get() : this.ctx.settings.redacted()),
     "settings.update": (p, caller) => {
       const previous = this.ctx.settings.get();
       const updated = this.ctx.settings.update(p as Partial<EngineSettings>);
       this.ctx.manager.audit(actorFor(caller), "settings.update", null, null, Object.keys(p).join(","));
       this.ctx.manager.renameEnvironments(environmentRenames(previous.projects, updated.projects), actorFor(caller));
+      // A shorter retention applies now, not at the next periodic sweep; the settings page confirmed the count.
+      if (updated.sessionRetentionDays !== previous.sessionRetentionDays) this.ctx.manager.applyRetention(actorFor(caller));
       // The answer goes back to the caller: a paired device gets the same redacted view as settings.get.
       return caller.kind === "local" ? updated : this.ctx.settings.redacted();
     },

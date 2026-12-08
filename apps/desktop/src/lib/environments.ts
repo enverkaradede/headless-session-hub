@@ -136,9 +136,46 @@ export function projectForCwd(projects: readonly Project[], cwd: string): Projec
   return best;
 }
 
-/** How a script names its environment, in the device's own shell. */
-export function environmentCommand(environment: string, platform: string): string {
-  return platform === "win32" ? `$env:HUB_ENV="${environment}"; claude -p "…"` : `HUB_ENV=${environment} claude -p "…"`;
+/**
+ * hubctl as a shell invokes it. The app bundles hubctl outside PATH, so it is its full path, quoted for the
+ * shell: PowerShell for the owner's commands on Windows, bash everywhere else and for Claude Code, which runs
+ * bash on every platform (Git Bash on Windows, where forward slashes keep the path valid).
+ */
+export function hubctlInvocation(hubctlPath: string | null, shell: "bash" | "powershell"): string {
+  if (!hubctlPath) return "hubctl";
+  if (shell === "powershell") return `& "${hubctlPath}"`;
+  return `'${hubctlPath.replaceAll("\\", "/").replaceAll("'", "'\\''")}'`;
+}
+
+/** The command that runs claude -p in an environment with its variables, in the device's own shell. */
+export function runCommand(environment: string, hubctlPath: string | null, platform: string): string {
+  return `${hubctlInvocation(hubctlPath, platform === "win32" ? "powershell" : "bash")} run --env ${environment} -- -p "…"`;
+}
+
+/**
+ * A CLAUDE.md section that makes the owner's Claude start headless runs through hubctl with an environment,
+ * so they land in the right tab with the right variables. Variable names only; values never leave settings.
+ */
+export function claudeInstructions(project: Project, hubctlPath: string | null): string {
+  const names = project.environments.map((environment) => environment.name);
+  const variables = [...new Set(project.environments.flatMap((environment) => environment.variables.map((variable) => variable.name)))];
+  const first = names[0] ?? "dev";
+  return [
+    "## Session Hub test environments",
+    "",
+    `This project is tested against these environments: ${names.join(", ")}.`,
+    "Whenever you start a headless Claude run (`claude -p`) for this project, start it through hubctl and name the environment the task targets:",
+    "",
+    "```bash",
+    `${hubctlInvocation(hubctlPath, "bash")} run --env ${first} -- -p "<prompt>"`,
+    "```",
+    "",
+    variables.length > 0
+      ? `hubctl files the run under that environment in Session Hub and gives it that environment's variables (${variables.map((name) => `$${name}`).join(", ")}); use them instead of hard-coded URLs or accounts.`
+      : "hubctl files the run under that environment in Session Hub.",
+    "If the task does not make the environment clear, ask before starting the run. Do not start a bare `claude -p` here.",
+    "",
+  ].join("\n");
 }
 
 const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;

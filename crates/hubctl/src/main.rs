@@ -38,7 +38,7 @@ const RUN_META_ENV: &str = "HUB_RUN_META";
 const MANAGED_SESSION_ENV: &str = "HUB_MANAGED_SESSION";
 /// Names the test environment of a run (dev, next…); scripts set it, `hubctl run --env` sets it for them.
 const ENVIRONMENT_ENV: &str = "HUB_ENV";
-const HOOK_EVENTS: [&str; 5] = ["SessionStart", "SessionEnd", "Stop", "Notification", "PermissionRequest"];
+const HOOK_EVENTS: [&str; 6] = ["SessionStart", "SessionEnd", "Stop", "Notification", "PermissionRequest", "UserPromptSubmit"];
 /// `claude -p` cannot use AskUserQuestion, so runs are told how to ask in a way the hub recognises.
 const QUESTION_HINT: &str = "This run is unattended and supervised through Session Hub. If you need a decision or information from the user, finish your reply with exactly one clear question on its own last line, ending with a question mark, and stop.";
 const APPEND_PROMPT_FLAG: &str = "--append-system-prompt";
@@ -314,6 +314,37 @@ fn report_result(result: &Value, meta: &str, environment: Option<&str>) {
     }
 }
 
+/// The variables of an environment as the hub answers `/v1/environments/resolve`: `Ok(None)` when the project
+/// defines no environment of that name (the run is only labelled with it).
+fn environment_variables(answer: &Value) -> Result<Option<Vec<(String, String)>>, String> {
+    if answer.get("defined").and_then(Value::as_bool) != Some(true) {
+        return Ok(None);
+    }
+    let variables = answer.get("variables").and_then(Value::as_object).ok_or("the hub's answer has no variables")?;
+    variables
+        .iter()
+        .map(|(name, value)| value.as_str().map(|text| (name.clone(), text.to_owned())).ok_or_else(|| format!("variable {name} is not text")))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// Asks the hub for the variables of `environment` in the project holding the current directory.
+fn load_environment(environment: &str) -> Result<Option<Vec<(String, String)>>, String> {
+    let cwd = env::current_dir().map_err(|err| format!("cannot read the current directory: {err}"))?;
+    let body = json!({ "cwd": cwd.to_string_lossy(), "environment": environment });
+    match api("POST", "/v1/environments/resolve", Some(&body), API_TIMEOUT)? {
+        (200, answer) => environment_variables(&answer),
+        (404, _) => Err("this Session Hub is too old to hand out environment variables (update it)".to_owned()),
+        (status, answer) => Err(format!("the hub answered {status}: {answer}")),
+    }
+}
+
+/// What a run does when its environment's variables cannot be loaded. `--env` promises them, so the run stops
+/// rather than test against whatever the shell points at; an inherited HUB_ENV only labels the run.
+fn must_load_environment(from_flag: bool) -> bool {
+    from_flag
+}
+
 fn run(args: Vec<OsString>) -> ExitCode {
     let parsed = match parse_run_args(args) {
         Ok(parsed) => parsed,
@@ -338,9 +369,25 @@ fn run(args: Vec<OsString>) -> ExitCode {
     let capture = json_output(&claude_args);
     let mut command = Command::new(&claude);
     command.arg("--settings").arg(settings).args(&claude_args).env(RUN_HOOKS_ENV, "1").env(RUN_META_ENV, &meta);
-    // --env wins over an inherited HUB_ENV; the tests the session runs see the same value.
+    // --env wins over an inherited HUB_ENV; the tests the session runs see the same value. The environment's
+    // variables win over the shell's: `--env next` must not test against a BASE_URL left over from dev.
     let environment = parsed.environment.clone().or_else(|| env::var(ENVIRONMENT_ENV).ok());
     if let Some(name) = &environment {
+        match load_environment(name) {
+            Ok(Some(variables)) => {
+                let names: Vec<&str> = variables.iter().map(|(variable, _)| variable.as_str()).collect();
+                if !names.is_empty() {
+                    eprintln!("hubctl: {name}: {}", names.join(", "));
+                }
+                command.envs(variables);
+            }
+            Ok(None) => eprintln!("hubctl: this project has no environment {name} in Session Hub; the run is only labelled {name}"),
+            Err(err) if must_load_environment(parsed.environment.is_some()) => {
+                eprintln!("hubctl: cannot load the variables of {name}: {err}");
+                return ExitCode::from(1);
+            }
+            Err(err) => eprintln!("hubctl: running without the variables of {name}: {err}"),
+        }
         command.env(ENVIRONMENT_ENV, name);
     }
     if capture {
@@ -537,6 +584,22 @@ mod tests {
     #[test]
     fn rejects_run_without_separator() {
         assert!(parse_run_args(vec![OsString::from("-p")]).is_err());
+    }
+
+    #[test]
+    fn reads_the_variables_of_a_defined_environment_and_none_of_an_unknown_one() {
+        let defined = json!({ "name": "next", "defined": true, "variables": { "BASE_URL": "https://next.example.test", "QA_PASSWORD": "pw" } });
+        let mut variables = environment_variables(&defined).expect("valid").expect("defined");
+        variables.sort();
+        assert_eq!(variables, vec![("BASE_URL".to_owned(), "https://next.example.test".to_owned()), ("QA_PASSWORD".to_owned(), "pw".to_owned())]);
+        assert_eq!(environment_variables(&json!({ "name": "staging", "defined": false, "variables": {} })), Ok(None));
+        assert!(environment_variables(&json!({ "defined": true, "variables": { "N": 1 } })).is_err());
+    }
+
+    #[test]
+    fn stops_an_env_flag_run_without_its_variables_but_not_one_that_only_inherited_hub_env() {
+        assert!(must_load_environment(true));
+        assert!(!must_load_environment(false));
     }
 
     #[test]

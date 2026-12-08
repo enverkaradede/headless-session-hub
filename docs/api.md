@@ -22,11 +22,12 @@ Errors use the body `{ "error": { "code", "message" } }`:
 |---|---|---|
 | `GET /v1/health` | – | `{ ok: true }` |
 | `GET /v1/info` | – | engine info: version, claude version, auth per profile |
-| `GET /v1/sessions` | `?status=a,b&label=x&environment=dev` | `SessionSummary[]` |
+| `GET /v1/sessions` | `?status=a,b&label=x&environment=dev`; `?before=<ms>&beforeId=<id>` (the last session received) returns the next page | `SessionSummary[]` (newest first, 200 per page) |
 | `DELETE /v1/sessions/:id` | – | `{ sessionId }`; 409 while the hub's own process runs |
 | `POST /v1/sessions` | `StartSessionParams` (below) | `SessionSummary` |
 | `GET /v1/sessions/:id` | – | `SessionSummary` |
-| `PATCH /v1/sessions/:id` | `{ name?, labels? }` | `SessionSummary` |
+| `PATCH /v1/sessions/:id` | `{ name?, labels?, environment? }` | `SessionSummary` |
+| `POST /v1/environments/resolve` | `{ cwd, environment }` | `{ name, defined, variables }`: the variables of that environment of the project holding `cwd`, secrets included (see [Environments](#environments)) |
 | `GET /v1/sessions/:id/timeline` | `?after=<seq>` pages forward; `?before=<seq>` returns the newest events below that seq (oldest first) | `TimelineEvent[]` |
 | `GET /v1/sessions/:id/requests` | – | `PendingRequest[]` |
 | `POST /v1/sessions/:id/answer` | `{ requestId, answer }` | `PendingRequest` |
@@ -135,13 +136,31 @@ or `stream-json`, it forwards the final result's cost and usage to the hub; outp
 ### Environments
 
 A session belongs to at most one environment (`dev`, `next`…), shown as a tab in the app. A script
-names it with `HUB_ENV`, which the hooks forward when the run registers:
+names it with `HUB_ENV`, which the hooks forward, or runs through `hubctl run --env`:
 
 ```bash
-HUB_ENV=next claude -p "Run the checkout suite"          # installed hooks
-hubctl run --env next -- -p "Run the checkout suite"      # sets HUB_ENV for the run and its tests
+hubctl run --env next -- -p "Run the checkout suite"      # HUB_ENV plus the environment's variables
+HUB_ENV=next claude -p "Run the checkout suite"          # installed hooks: labels the run only
 $env:HUB_ENV="next"; claude -p "Run the checkout suite"   # PowerShell
 ```
+
+`hubctl run --env next` asks the hub for the variables of `next` in the project holding the current
+directory and starts claude with them, overriding the same names inherited from the shell, so the run and
+the tests it starts point at `next`. It prints the variable names (never values) to stderr. If the hub
+cannot be asked (not running, too old), a run with `--env` stops with exit code 1 instead of testing
+against whatever the shell points at; a run that only inherited `HUB_ENV` carries on without variables.
+An environment the project does not define only labels the run. When the hub itself resumes a run
+that declared its environment (you answer its question), the resumed turn gets the same variables. The app is bundled with hubctl outside
+`PATH`; Settings → Projects shows each command with its full path, and "Claude'una öğret" gives a
+CLAUDE.md section that makes Claude start its own runs this way.
+
+A run that declares no environment is placed by its prompt (the `UserPromptSubmit` hook, which also shows
+the prompt in the timeline). A value only one environment of the project has (its URL, the URL's host, an
+account) decides; failing that, the one environment named as a word ("next ortamında", "dev'de").
+Anything ambiguous leaves the run without an environment. The session's `environmentSource` says what
+placed it: `declared` (HUB_ENV or chosen at start), `inferred` (the prompt, shown dashed with a "~" in
+the app), or `owner` (changed by hand, never guessed over afterwards). A HUB_ENV seen on a later hook
+replaces a guess.
 
 Names are letters, digits, `.`, `_` and `-`, compared case-insensitively; an invalid value is ignored.
 When the working directory belongs to a project (Settings → Projects) that defines the environment,

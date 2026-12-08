@@ -214,13 +214,19 @@ export function Segmented<T extends string>({ value, options, onChange, size = "
   );
 }
 
-export type Tone = "ok" | "attention" | "error" | "busy" | "idle" | "deferred";
+/**
+ * Light means alive: green and glowing while work runs (or a device is online), grey and unlit once it is over.
+ * busy: on its way (starting, connecting) · ready: a process is up and waiting for the next message.
+ */
+export type Tone = "ok" | "working" | "attention" | "error" | "busy" | "ready" | "idle" | "deferred";
 
 const TONE_CLASS: Record<Tone, string> = {
   ok: "bg-jade shadow-[0_0_8px_rgba(95,212,160,0.75)]",
+  working: "bg-jade shadow-[0_0_10px_rgba(95,212,160,0.9)] animate-pulse",
   attention: "bg-beacon-400 shadow-[0_0_10px_rgba(255,169,92,0.9)]",
   error: "bg-rose-glow shadow-[0_0_8px_rgba(255,107,122,0.8)]",
   busy: "bg-harbor-300 animate-pulse",
+  ready: "bg-harbor-300",
   idle: "bg-ink-500",
   deferred: "bg-violet-glow shadow-[0_0_8px_rgba(167,139,250,0.7)]",
 };

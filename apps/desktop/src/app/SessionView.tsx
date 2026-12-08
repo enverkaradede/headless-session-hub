@@ -238,7 +238,7 @@ function SessionHeader({
             <div className="flex items-center gap-2.5">
               <StatusDot tone={STATUS_TONE[session.status]} />
               <h1 className="truncate font-display text-[20px] font-semibold tracking-tight">{session.name}</h1>
-              <Chip tone={ATTENTION.has(session.status) ? "beacon" : session.status === "error" ? "rose" : session.status === "done" ? "jade" : "neutral"}>{STATUS_LABEL[session.status]}</Chip>
+              <Chip tone={ATTENTION.has(session.status) ? "beacon" : session.status === "error" ? "rose" : session.status === "running" ? "jade" : "neutral"}>{STATUS_LABEL[session.status]}</Chip>
               <EnvironmentPicker session={session} device={device} canOperate={canOperate} />
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-500">

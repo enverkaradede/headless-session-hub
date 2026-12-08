@@ -9,7 +9,7 @@ import type { Clock } from "../clock.ts";
 import { EngineError } from "../errors.ts";
 import { expandHome } from "../claude.ts";
 import { isInside } from "../paths.ts";
-import { parseEnvironmentName, resolveEnvironment } from "../environments.ts";
+import { inferEnvironment, parseEnvironmentName, resolveEnvironment } from "../environments.ts";
 import type { SessionManager } from "../sessions/manager.ts";
 import { permissionResult, sessionScopedUpdates } from "../permissions.ts";
 import type { PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
@@ -44,7 +44,7 @@ const BaseHook = z.object({
 
 export const HookEnvelope = z.object({
   // RunResult is sent by `hubctl run` with the CLI's final JSON result (cost and usage).
-  event: z.enum(["SessionStart", "SessionEnd", "Stop", "Notification", "PermissionRequest", "RunResult"]),
+  event: z.enum(["SessionStart", "SessionEnd", "Stop", "Notification", "PermissionRequest", "UserPromptSubmit", "RunResult"]),
   entrypoint: z.string().nullable(),
   /** Set by `hubctl run`: registers the session even if the entrypoint is unknown. */
   hubRun: z.object({ name: z.string().max(120).optional(), labels: z.array(z.string().max(48)).max(16).optional() }).nullable(),
@@ -73,6 +73,7 @@ export class CompatLayer {
     if (!tracked) return {};
     // The hub already resumed this session itself; late hooks from the earlier external process must not touch it.
     if (this.manager.isLive(tracked.id)) return {};
+    this.adoptDeclaredEnvironment(tracked, envelope);
     switch (envelope.event) {
       case "SessionStart": {
         this.manager.compatTurnStarted(tracked.id);
@@ -80,6 +81,9 @@ export class CompatLayer {
         this.manager.compatUpdate(tracked.id, { status: "running", endReason: null, awaitingReply: false, ...(model ? { model } : {}) });
         return {};
       }
+      case "UserPromptSubmit":
+        this.onPrompt(tracked, envelope.payload);
+        return {};
       case "Notification":
         return this.onNotification(tracked, envelope.payload);
       case "Stop": {
@@ -137,6 +141,7 @@ export class CompatLayer {
       awaitingReply: false,
       queuedMessages: [],
       environment: requested ? resolveEnvironment(this.settings().projects, cwd, requested).name : null,
+      environmentSource: requested ? "declared" : null,
       launch: { permissionMode: base.permission_mode ?? "default" },
     };
     this.manager.compatRegister(row);
@@ -171,6 +176,36 @@ export class CompatLayer {
     } catch {
       // Usage is informational; a missing transcript must not break the hook.
     }
+  }
+
+  /**
+   * A HUB_ENV that shows up after registration (a resume run with HUB_ENV set) replaces a guess, never a
+   * declared or hand-picked environment.
+   */
+  private adoptDeclaredEnvironment(row: SessionRow, envelope: HookEnvelope): void {
+    const requested = parseEnvironmentName(envelope.hubEnv);
+    if (!requested || (row.environmentSource !== null && row.environmentSource !== "inferred")) return;
+    const name = resolveEnvironment(this.settings().projects, row.cwd, requested).name;
+    this.manager.compatAnnotate(row.id, { environment: name, environmentSource: "declared" });
+    row.environment = name;
+    row.environmentSource = "declared";
+  }
+
+  /**
+   * The prompt of a claude -p turn: shown in the timeline, and the only clue to the environment of a run that
+   * did not declare one.
+   */
+  private onPrompt(row: SessionRow, payload: Record<string, unknown>): void {
+    const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
+    this.manager.compatTurnStarted(row.id);
+    if (prompt) this.manager.appendTimeline(row.id, "user_message", prompt);
+    const inferred = row.environmentSource === null ? inferEnvironment(this.settings().projects, row.cwd, prompt) : null;
+    this.manager.compatUpdate(row.id, {
+      status: "running",
+      endReason: null,
+      awaitingReply: false,
+      ...(inferred ? { environment: inferred, environmentSource: "inferred" as const } : {}),
+    });
   }
 
   /** `hubctl run` forwards the CLI's final result: the only source of the cost estimate for -p runs. */

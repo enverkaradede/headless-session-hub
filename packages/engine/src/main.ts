@@ -33,7 +33,6 @@ declare const __HUB_VERSION__: string | undefined;
 const ENGINE_VERSION = typeof __HUB_VERSION__ === "string" ? __HUB_VERSION__ : "dev";
 const AUTH_CACHE_MS = 60_000;
 const RETENTION_SWEEP_MS = 6 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 export const DISCOVERY_FILE = "engine.json";
 
 function writeLine(message: EngineOutbound | { t: "pevt"; event: unknown }): void {
@@ -242,8 +241,7 @@ async function main(): Promise<void> {
   });
 
   const sweep = () => {
-    const cutoff = Date.now() - settings.get().eventRetentionDays * DAY_MS;
-    const removed = store.purgeEventsBefore(cutoff);
+    const removed = manager.applyRetention({ id: "retention" });
     if (removed > 0) log.info("retention sweep", { removed });
   };
   sweep();

@@ -1,16 +1,18 @@
 /** Projects: named working directories, each with environments (dev, next…) whose variables sessions get. */
 import { EnvironmentName, REDACTED_SECRET, type EngineSettings, type Project, type ProjectEnvironment } from "@hub/protocol";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Check, ChevronDown, Eye, EyeOff, FolderGit2, FolderKanban, FolderPlus, KeyRound, Layers, Lock, LockOpen, Plus, ShieldAlert, Trash2, Undo2 } from "lucide-react";
+import { Bot, Check, ChevronDown, Eye, EyeOff, FolderGit2, FolderKanban, FolderPlus, KeyRound, Layers, Lock, LockOpen, Plus, ShieldAlert, Trash2, Undo2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { draftProblem, environmentCommand, environmentKey, isAllowedDirectory, projectsOf } from "../../lib/environments";
+import { claudeInstructions, draftProblem, environmentKey, isAllowedDirectory, projectsOf, runCommand } from "../../lib/environments";
 import { isDeliberateConfirm } from "../../lib/confirm";
 import { LOCAL } from "../../lib/ipc";
 import { useHub } from "../../lib/store";
 import { EnvironmentDot } from "../../ui/EnvironmentChip";
 import { Button, Card, EmptyState, IconTile, Input, TextField } from "../../ui/kit";
+import { CopyBlock } from "../../ui/CopyBlock";
 import { ScriptLine } from "../../ui/ScriptLine";
+import { useHubctlPath } from "../useHubctlPath";
 import { useToasts } from "../../ui/toasts";
 
 interface SectionProps {
@@ -33,6 +35,7 @@ function baseName(directory: string): string {
 export function ProjectsSection({ device, settings, update, wide = false }: SectionProps) {
   const projects = projectsOf(settings);
   const platform = useHub((state) => state.devices[device]?.info?.platform ?? "");
+  const hubctlPath = useHubctlPath(device);
   const [typedPath, setTypedPath] = useState<string | null>(null);
   const { push } = useToasts();
 
@@ -128,9 +131,9 @@ export function ProjectsSection({ device, settings, update, wide = false }: Sect
           )}
         </AnimatePresence>
         <p className="text-[12.5px] leading-relaxed text-ink-400">
-          Script'ten başlayan testler ortamını kendisi söyler:{" "}
-          <span className="rounded bg-harbor-950/60 px-1.5 py-0.5 font-mono text-[11.5px] text-ink-200">{environmentCommand("dev", platform)}</span> ya da{" "}
-          <span className="rounded bg-harbor-950/60 px-1.5 py-0.5 font-mono text-[11.5px] text-ink-200">hubctl run --env dev -- -p "…"</span>
+          Bir ortamın değişkenleri, o ortamla uygulamadan başlatılan oturumlara ve <span className="font-mono text-[11.5px] text-ink-200">hubctl run --env</span> ile başlayan
+          script'lere geçer. Yalnızca <span className="font-mono text-[11.5px] text-ink-200">HUB_ENV=dev</span> veren bir script ortamına yazılır ama değişken almaz. Ortamını hiç
+          söylemeyen bir <span className="font-mono text-[11.5px] text-ink-200">claude -p</span> çalışmasının ortamı prompt'undan tahmin edilir.
         </p>
       </Card>
 
@@ -154,6 +157,7 @@ export function ProjectsSection({ device, settings, update, wide = false }: Sect
                 <ProjectCard
                   project={project}
                   platform={platform}
+                  hubctlPath={hubctlPath}
                   allowed={isAllowedDirectory(project.directory, settings.allowedDirectories)}
                   onAllow={() => void update({ allowedDirectories: [...settings.allowedDirectories, project.directory] }, "Dizin izin listesine eklendi")}
                   onChange={(next, success) => replace(next, success)}
@@ -168,9 +172,10 @@ export function ProjectsSection({ device, settings, update, wide = false }: Sect
   );
 }
 
-function ProjectCard({ project, platform, allowed, onAllow, onChange, onDelete }: {
+function ProjectCard({ project, platform, hubctlPath, allowed, onAllow, onChange, onDelete }: {
   project: Project;
   platform: string;
+  hubctlPath: string | null;
   allowed: boolean;
   onAllow: () => void;
   onChange: (next: Project, success?: string) => Promise<unknown>;
@@ -229,6 +234,7 @@ function ProjectCard({ project, platform, allowed, onAllow, onChange, onDelete }
               <EnvironmentRow
                 environment={environment}
                 platform={platform}
+                hubctlPath={hubctlPath}
                 expanded={openId === environment.id}
                 onToggle={() => setOpenId((current) => (current === environment.id ? null : environment.id))}
                 siblings={project.environments.filter((other) => other.id !== environment.id).map((other) => environmentKey(other.name))}
@@ -267,7 +273,45 @@ function ProjectCard({ project, platform, allowed, onAllow, onChange, onDelete }
         ))}
         {nameError && <span className="text-[11.5px] text-rose-glow">{nameError}</span>}
       </div>
+      {project.environments.length > 0 && <TeachClaude project={project} hubctlPath={hubctlPath} />}
     </Card>
+  );
+}
+
+/**
+ * The CLAUDE.md section that makes the owner's own Claude start its headless runs with an environment, so
+ * they land in the right tab with the right variables instead of being guessed from the prompt.
+ */
+function TeachClaude({ project, hubctlPath }: { project: Project; hubctlPath: string | null }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-3 border-t border-white/[0.05] pt-3">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-2.5 rounded-lg text-left focus-visible:ring-2 focus-visible:ring-beacon-400/60 focus-visible:outline-none"
+      >
+        <Bot className="size-4 shrink-0 text-harbor-300" />
+        <span className="flex-1">
+          <span className="block text-[13px] font-medium text-ink-50">Claude'una öğret</span>
+          <span className="block text-[12px] text-ink-400">CLAUDE.md'ye eklenince Claude, claude -p çalıştırırken ortamı hep söyler ve değişkenleri kullanır.</span>
+        </span>
+        <ChevronDown className={`size-4 shrink-0 text-ink-500 transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={LIST_SPRING} className="overflow-hidden">
+            <div className="pt-3">
+              <CopyBlock text={claudeInstructions(project, hubctlPath)} label="Kopyala" />
+              <p className="mt-2 text-[11.5px] leading-relaxed text-ink-500">
+                Projenin CLAUDE.md dosyasına ya da bu bilgisayardaki ~/.claude/CLAUDE.md'ye yapıştır. Değerler değil yalnızca değişken adları yazılır; komutta bu bilgisayardaki hubctl'in yolu var.
+              </p>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
   );
 }
 
@@ -293,9 +337,10 @@ function draftsEqual(drafts: readonly VariableDraft[], environment: ProjectEnvir
   );
 }
 
-function EnvironmentRow({ environment, platform, expanded, siblings, onToggle, onChange, onDelete }: {
+function EnvironmentRow({ environment, platform, hubctlPath, expanded, siblings, onToggle, onChange, onDelete }: {
   environment: ProjectEnvironment;
   platform: string;
+  hubctlPath: string | null;
   expanded: boolean;
   siblings: readonly string[];
   onToggle: () => void;
@@ -314,7 +359,7 @@ function EnvironmentRow({ environment, platform, expanded, siblings, onToggle, o
 
   const problem = draftProblem(drafts);
   const secrets = environment.variables.filter((variable) => variable.secret).length;
-  const command = environmentCommand(environment.name, platform);
+  const command = runCommand(environment.name, hubctlPath, platform);
 
   const rename = (raw: string) => {
     const parsed = EnvironmentName.safeParse(raw);

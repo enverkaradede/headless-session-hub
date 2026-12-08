@@ -1,10 +1,11 @@
 /** Left panel: brand, new-session button, environment tabs, filters and the chat-style session list across devices. */
 import type { SessionSummary } from "@hub/protocol";
-import { Laptop, MessageSquareDashed, Plus, Search, Server, Settings2, Trash2 } from "lucide-react";
+import { Archive, ArrowLeft, ChevronRight, History, Laptop, MessageSquareDashed, Plus, Search, Server, Settings2, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ALL_ENVIRONMENTS, ENVIRONMENT_TONE_CLASS, NO_ENVIRONMENT, environmentTabs, environmentTone, matchesEnvironment, type EnvironmentFilter } from "../lib/environments";
 import { ATTENTION, STATUS_LABEL, STATUS_TONE, baseName, timeAgo } from "../lib/format";
+import { isArchived } from "../lib/archive";
 import { isDeliberateConfirm } from "../lib/confirm";
 import { LOCAL, rpc } from "../lib/ipc";
 import { hub, useHub, type DeviceState } from "../lib/store";
@@ -49,6 +50,21 @@ function useEnvironmentFilter(): [EnvironmentFilter, (next: EnvironmentFilter) =
   return [filter, setFilter];
 }
 
+/** How often the list re-checks which sessions have aged into the archive. */
+const ARCHIVE_TICK_MS = 60_000;
+
+/** The current time, refreshed every `intervalMs`: enough for day-scale decisions without re-rendering per second. */
+function useNow(intervalMs: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), intervalMs);
+    return () => window.clearInterval(timer);
+  }, [intervalMs]);
+  return now;
+}
+
+const scopedKey = (device: string, sessionId: string) => `${device}::${sessionId}`;
+
 /** Attention first, then most recent activity. */
 function sortSessions(a: SessionSummary, b: SessionSummary): number {
   const attention = Number(ATTENTION.has(b.status)) - Number(ATTENTION.has(a.status));
@@ -62,9 +78,26 @@ export function Sidebar() {
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [storedEnvironment, setEnvironment] = useEnvironmentFilter();
+  const [showArchive, setShowArchive] = useState(false);
+  const now = useNow(ARCHIVE_TICK_MS);
 
-  const allSessions = useMemo(() => Object.values(devices).flatMap((device) => Object.values(device.sessions)), [devices]);
-  const environments = useMemo(() => environmentTabs(allSessions), [allSessions]);
+  // Each device files its sessions by its own engine's "Arşive taşı" setting.
+  const archived = useMemo(() => {
+    const keys = new Set<string>();
+    for (const device of Object.values(devices)) {
+      for (const session of Object.values(device.sessions)) if (isArchived(session, now, device.archiveAfterDays)) keys.add(scopedKey(device.key, session.id));
+    }
+    return keys;
+  }, [devices, now]);
+  const olderAvailable = Object.values(devices).some((device) => device.sessionsCursor !== null);
+  const inView = (device: string, session: SessionSummary) => archived.has(scopedKey(device, session.id)) === showArchive;
+
+  // Tabs count what the current list (main or archive) holds.
+  const scopeSessions = useMemo(
+    () => Object.values(devices).flatMap((device) => Object.values(device.sessions).filter((session) => archived.has(scopedKey(device.key, session.id)) === showArchive)),
+    [devices, archived, showArchive],
+  );
+  const environments = useMemo(() => environmentTabs(scopeSessions), [scopeSessions]);
   // A tab whose last session is gone falls back to "all" instead of showing an empty list with no tab lit.
   const environment =
     storedEnvironment === ALL_ENVIRONMENTS ||
@@ -78,11 +111,13 @@ export function Sidebar() {
       .map((device) => ({
         device,
         sessions: Object.values(device.sessions)
-          .filter((session) => matchesEnvironment(session, environment) && matchesFilter(session, filter) && matchesQuery(session, query))
+          // A search in the main list reaches into the archive too: an old run is found by name without hunting for it.
+          .filter((session) => (query !== "" && !showArchive) || archived.has(scopedKey(device.key, session.id)) === showArchive)
+          .filter((session) => matchesEnvironment(session, environment) && (showArchive || matchesFilter(session, filter)) && matchesQuery(session, query))
           .sort(sortSessions),
       }))
       .sort((a, b) => (a.device.key === LOCAL ? -1 : b.device.key === LOCAL ? 1 : a.device.name.localeCompare(b.device.name, "tr")));
-  }, [devices, environment, filter, query]);
+  }, [devices, environment, filter, query, archived, showArchive]);
 
   const waitingCount = useMemo(
     () => Object.values(devices).reduce((total, device) => total + Object.values(device.sessions).filter((session) => ATTENTION.has(session.status)).length, 0),
@@ -111,13 +146,20 @@ export function Sidebar() {
             className="h-full flex-1 bg-transparent text-[12.5px] text-ink-50 outline-none placeholder:text-ink-500"
           />
         </label>
-        {environments.tabs.length > 0 && <EnvironmentTabs tabs={environments.tabs} unassigned={environments.unassigned} sessions={allSessions} value={environment} onChange={setEnvironment} />}
-        <Segmented value={filter} options={FILTERS} onChange={setFilter} size="sm" />
+        {environments.tabs.length > 0 && <EnvironmentTabs tabs={environments.tabs} unassigned={environments.unassigned} sessions={scopeSessions} value={environment} onChange={setEnvironment} />}
+        {!showArchive && <Segmented value={filter} options={FILTERS} onChange={setFilter} size="sm" />}
       </div>
 
-      <div className="scroll-quiet mt-3 flex-1 overflow-y-auto px-2 pb-3">
+      <motion.div
+        key={showArchive ? "archive" : "main"}
+        initial={{ opacity: 0, x: showArchive ? 14 : -14 }}
+        animate={{ opacity: 1, x: 0 }}
+        transition={{ type: "spring", stiffness: 500, damping: 40 }}
+        className="scroll-quiet mt-3 flex-1 overflow-y-auto px-2 pb-3"
+      >
+        {showArchive && <ArchiveHeader count={archived.size} onBack={() => setShowArchive(false)} />}
         {total === 0 ? (
-          <EmptyList filter={filter} hasQuery={query.length > 0} inEnvironment={environment !== ALL_ENVIRONMENTS} engineReady={engine.state === "ready"} />
+          <EmptyList filter={filter} hasQuery={query.length > 0} inEnvironment={environment !== ALL_ENVIRONMENTS} engineReady={engine.state === "ready"} archive={showArchive} archivedElsewhere={!showArchive && archived.size > 0} />
         ) : (
           groups.map(({ device, sessions }) =>
             sessions.length === 0 && !multiDevice ? null : (
@@ -130,6 +172,7 @@ export function Sidebar() {
                       session={session}
                       device={device.key}
                       active={view.kind === "session" && view.device === device.key && view.sessionId === session.id}
+                      archived={!showArchive && !inView(device.key, session)}
                     />
                   ))}
                 </AnimatePresence>
@@ -137,7 +180,9 @@ export function Sidebar() {
             ),
           )
         )}
-      </div>
+        {!showArchive && (archived.size > 0 || olderAvailable) && <ArchiveEntry count={archived.size} more={olderAvailable} onOpen={() => setShowArchive(true)} />}
+        {showArchive && olderAvailable && <LoadOlderSessions devices={Object.values(devices).filter((device) => device.sessionsCursor !== null)} />}
+      </motion.div>
 
       <div className="border-t border-white/[0.05] p-3">
         <UpdatePill />
@@ -192,7 +237,7 @@ function DeviceHeader({ device, count }: { device: DeviceState; count: number })
   );
 }
 
-function SessionItem({ session, device, active }: { session: SessionSummary; device: string; active: boolean }) {
+function SessionItem({ session, device, active, archived }: { session: SessionSummary; device: string; active: boolean; archived: boolean }) {
   const waiting = ATTENTION.has(session.status);
   // A process the hub runs must be stopped first; the engine refuses otherwise, so the button is not offered.
   const deletable = useCanOperate(device) && !session.live;
@@ -226,8 +271,9 @@ function SessionItem({ session, device, active }: { session: SessionSummary; dev
           <span className={waiting ? "text-beacon-300" : ""}>{STATUS_LABEL[session.status]}</span>
           <span>·</span>
           <span className="truncate font-mono text-[11px]">{baseName(session.cwd)}</span>
-          {session.environment && <EnvironmentChip name={session.environment} size="sm" />}
+          {session.environment && <EnvironmentChip name={session.environment} size="sm" inferred={session.environmentSource === "inferred"} />}
           {session.origin === "hook" && <span className="shrink-0 rounded bg-white/[0.06] px-1 text-[10px] text-ink-400">-p</span>}
+          {archived && <Archive className="size-3 shrink-0 text-ink-500" aria-label="Arşivde" />}
         </div>
         {session.lastMessagePreview && <p className="relative line-clamp-1 pl-4 text-[12px] text-ink-400">{session.lastMessagePreview}</p>}
       </button>
@@ -292,16 +338,90 @@ function DeleteSessionButton({ session, device }: { session: SessionSummary; dev
   );
 }
 
-function EmptyList({ filter, hasQuery, inEnvironment, engineReady }: { filter: Filter; hasQuery: boolean; inEnvironment: boolean; engineReady: boolean }) {
+/** The way into the archive, after the last session of the main list. */
+function ArchiveEntry({ count, more, onOpen }: { count: number; more: boolean; onOpen: () => void }) {
+  return (
+    <motion.button
+      type="button"
+      layout
+      onClick={onOpen}
+      whileTap={{ scale: 0.98 }}
+      transition={{ type: "spring", stiffness: 500, damping: 38 }}
+      className="mt-2 flex h-9 w-full items-center gap-2.5 rounded-xl border border-white/[0.05] px-3 text-[12.5px] text-ink-400 transition-colors hover:bg-white/[0.035] hover:text-ink-50 focus-visible:ring-2 focus-visible:ring-beacon-400/60 focus-visible:outline-none"
+    >
+      <Archive className="size-3.5" />
+      <span className="flex-1 text-left">Arşiv</span>
+      <span className="font-mono text-[11px] text-ink-500 tabular-nums">
+        {count}
+        {more ? "+" : ""}
+      </span>
+      <ChevronRight className="size-3.5 text-ink-500" />
+    </motion.button>
+  );
+}
+
+function ArchiveHeader({ count, onBack }: { count: number; onBack: () => void }) {
+  return (
+    <div className="mb-1.5 flex items-center gap-2 px-1">
+      <motion.button
+        type="button"
+        onClick={onBack}
+        whileTap={{ scale: 0.95 }}
+        aria-label="Oturumlara dön"
+        className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12.5px] font-medium text-ink-200 transition-colors hover:bg-white/[0.05] hover:text-ink-50 focus-visible:ring-2 focus-visible:ring-beacon-400/60 focus-visible:outline-none"
+      >
+        <ArrowLeft className="size-3.5" />
+        Arşiv
+      </motion.button>
+      <span className="ml-auto pr-2 font-mono text-[11px] text-ink-500 tabular-nums">{count}</span>
+    </div>
+  );
+}
+
+/** Pages further back in history on every device that has more. */
+function LoadOlderSessions({ devices }: { devices: readonly DeviceState[] }) {
+  const { push } = useToasts();
+  const [loading, setLoading] = useState(false);
+  const load = async () => {
+    setLoading(true);
+    try {
+      await Promise.all(devices.map((device) => hub.loadOlderSessions(device.key)));
+    } catch (err) {
+      push("error", err instanceof Error ? err.message : "Eski oturumlar yüklenemedi");
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <div className="mt-2 flex justify-center">
+      <Button size="sm" variant="ghost" icon={History} loading={loading} onClick={() => void load()}>
+        Daha eski oturumları yükle
+      </Button>
+    </div>
+  );
+}
+
+function EmptyList({ filter, hasQuery, inEnvironment, engineReady, archive, archivedElsewhere }: {
+  filter: Filter;
+  hasQuery: boolean;
+  inEnvironment: boolean;
+  engineReady: boolean;
+  archive: boolean;
+  archivedElsewhere: boolean;
+}) {
   const text = hasQuery
     ? "Aramayla eşleşen oturum yok."
+    : archive
+      ? "Arşivde oturum yok."
     : inEnvironment
       ? "Bu ortamda bu filtreye uyan oturum yok."
     : filter === "waiting"
       ? "Şu an seni bekleyen bir oturum yok."
       : !engineReady
         ? "Motor hazırlanıyor…"
-        : "Henüz oturum yok. Yeni bir tane başlat ya da bir claude -p script'ini bağla.";
+        : archivedElsewhere
+          ? "Yakın zamanda oturum yok; eskiler aşağıda, Arşiv'de."
+          : "Henüz oturum yok. Yeni bir tane başlat ya da bir claude -p script'ini bağla.";
   return (
     <div className="flex flex-col items-center px-6 pt-10 text-center">
       <MessageSquareDashed className="size-5 text-ink-500" />

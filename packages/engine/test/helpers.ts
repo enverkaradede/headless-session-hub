@@ -102,7 +102,7 @@ export function makeHarness(scripts: Script[], options: { auth?: AuthState; sett
   const claude: ClaudeHost = {
     executable: async () => "/usr/local/bin/claude",
     auth: async () => options.auth ?? SUBSCRIPTION,
-    childEnv: () => ({ PATH: "/usr/bin" }),
+    childEnv: (_profile, extra) => ({ PATH: "/usr/bin", ...extra }),
     allowsStart: (auth) => auth.method === "subscription" || (settings.allowNonSubscriptionAuth && auth.method === "api_key"),
     isNonSubscriptionKeySource: (source) => source !== "none" && source !== "oauth",
   };

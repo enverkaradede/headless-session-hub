@@ -1,6 +1,7 @@
 /** Client-side state for every device's sessions, fed by RPC snapshots and pushed engine events. */
 import { useSyncExternalStore } from "react";
-import { TIMELINE_END, type EngineEvent, type EngineInfo, type PendingRequest, type SessionSummary, type TimelineEvent } from "@hub/protocol";
+import { DEFAULT_ARCHIVE_AFTER_DAYS, TIMELINE_END, type EngineEvent, type EngineInfo, type PendingRequest, type SessionSummary, type TimelineEvent } from "@hub/protocol";
+import { SESSION_PAGE, pageCursor, type SessionCursor } from "./sessionPages";
 import { latestPage, prependOlder } from "./timeline";
 import { LOCAL, onEngineEvent, onEngineStatus, onPeersChanged, rpc, shell, type DeviceEvent, type EngineStatus, type PeersState } from "./ipc";
 
@@ -15,6 +16,14 @@ export interface DeviceState {
   /** Open (and recently closed) requests per session. */
   requests: Record<string, PendingRequest[]>;
   loadError: string | null;
+  /**
+   * The last session of the last list page: the next page starts after it. Not the oldest loaded session,
+   * which may be an old one an event pushed in (a renamed environment) far beyond the pages loaded so far.
+   * null when the engine has nothing older.
+   */
+  sessionsCursor: SessionCursor | null;
+  /** That engine's "Arşive taşı" setting, in days. */
+  archiveAfterDays: number;
 }
 
 export type View = { kind: "session"; device: string; sessionId: string } | { kind: "new" } | { kind: "settings" } | { kind: "home" };
@@ -138,7 +147,7 @@ class HubStore {
   /** Full refetch of a device's sessions and open requests (startup, reconnect, resync). */
   async refreshDevice(key: string): Promise<void> {
     try {
-      const [sessions, info] = await Promise.all([rpc(key, "sessions.list", {}), rpc(key, "engine.info", {})]);
+      const [sessions, info, settings] = await Promise.all([rpc(key, "sessions.list", { limit: SESSION_PAGE }), rpc(key, "engine.info", {}), rpc(key, "settings.get", {})]);
       const waiting = sessions.filter((session) => session.openRequests > 0);
       const requestLists = await Promise.all(waiting.map((session) => rpc(key, "sessions.requests", { sessionId: session.id })));
       const requests: Record<string, PendingRequest[]> = {};
@@ -149,10 +158,36 @@ class HubStore {
         loadError: null,
         sessions: Object.fromEntries(sessions.map((session) => [session.id, normalizeSession(session)])),
         requests: { ...device.requests, ...requests },
+        sessionsCursor: pageCursor(sessions),
+        archiveAfterDays: settings.archiveAfterDays ?? DEFAULT_ARCHIVE_AFTER_DAYS,
       }));
     } catch (err) {
       this.patchDevice(key, (device) => ({ ...device, loadError: err instanceof Error ? err.message : "Yüklenemedi" }));
     }
+  }
+
+  /**
+   * Appends the page of sessions last active before the oldest loaded one (the archive reaching further back).
+   * An engine that ignores paging answers with sessions already loaded; that ends the paging.
+   */
+  async loadOlderSessions(key: string): Promise<void> {
+    const cursor = this.state.devices[key]?.sessionsCursor;
+    if (!cursor) return;
+    const page = await rpc(key, "sessions.list", { limit: SESSION_PAGE, before: cursor });
+    this.patchDevice(key, (device) => {
+      const fresh = page.filter((session) => !(session.id in device.sessions));
+      return {
+        ...device,
+        sessions: { ...device.sessions, ...Object.fromEntries(fresh.map((session) => [session.id, normalizeSession(session)])) },
+        // An engine that ignores paging repeats its first page: nothing new means nothing more to ask for.
+        sessionsCursor: fresh.length > 0 ? pageCursor(page) : null,
+      };
+    });
+  }
+
+  /** Keeps the list's archive threshold in step when the owner changes it in settings. */
+  setArchiveAfterDays(key: string, days: number): void {
+    this.patchDevice(key, (device) => ({ ...device, archiveAfterDays: days }));
   }
 
   /**
@@ -238,11 +273,11 @@ class HubStore {
 
 /** Paired devices may run an older engine that does not send newer fields yet. */
 function normalizeSession(session: SessionSummary): SessionSummary {
-  return { ...session, queuedMessages: session.queuedMessages ?? [], environment: session.environment ?? null };
+  return { ...session, queuedMessages: session.queuedMessages ?? [], environment: session.environment ?? null, environmentSource: session.environmentSource ?? null };
 }
 
 function emptyDevice(key: string, name: string, online: boolean): DeviceState {
-  return { key, name, online, info: null, sessions: {}, requests: {}, loadError: null };
+  return { key, name, online, info: null, sessions: {}, requests: {}, loadError: null, sessionsCursor: null, archiveAfterDays: DEFAULT_ARCHIVE_AFTER_DAYS };
 }
 
 export const hub = new HubStore();

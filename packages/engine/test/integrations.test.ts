@@ -6,7 +6,7 @@ import { createHmac } from "node:crypto";
 import type { WebhookConfig } from "@hub/protocol";
 import { describe, expect, it } from "vitest";
 import { CompatLayer } from "../src/hooks/compat.ts";
-import { healHooks, hookCommand, hooksInstalled, inspectHooks, installHooks, parseHubHook, uninstallHooks } from "../src/hooks/install.ts";
+import { HOOK_EVENTS, healHooks, hookCommand, hooksInstalled, inspectHooks, installHooks, parseHubHook, uninstallHooks } from "../src/hooks/install.ts";
 import { buildPayload, signPayload, WebhookDispatcher } from "../src/webhooks.ts";
 import { ACTOR, makeHarness, waitFor } from "./helpers.ts";
 
@@ -87,7 +87,7 @@ describe.skipIf(process.platform === "win32")("hook command in a real shell", ()
 
 describe("hook health and repair", () => {
   const legacy = (hubctlPath: string) =>
-    Object.fromEntries(["SessionStart", "SessionEnd", "Stop", "Notification", "PermissionRequest"].map((event) => [event, [{ hooks: [{ type: "command", command: `"${hubctlPath}" hook ${event}` }] }]]));
+    Object.fromEntries(HOOK_EVENTS.map((event) => [event, [{ hooks: [{ type: "command", command: `"${hubctlPath}" hook ${event}` }] }]]));
 
   it("reports hooks that run a missing hubctl as broken, and repairs them to this install", async () => {
     const { profile, file } = profileDir();
@@ -102,6 +102,20 @@ describe("hook health and repair", () => {
     expect(report.hooks.every((hook) => hook.hubctlPath === current && !hook.legacy)).toBe(true);
     expect(JSON.parse(readFileSync(file, "utf8")).hooks.Stop[0].hooks[0].command).toBe("keep-me");
     expect(await healHooks(profile, current, "darwin")).toBe(false);
+  });
+
+  it("adds the prompt hook to hooks installed before it existed, so prompts and environments reach the hub", async () => {
+    const { profile, file } = profileDir();
+    const current = fakeHubctl();
+    const before = Object.fromEntries(
+      HOOK_EVENTS.filter((event) => event !== "UserPromptSubmit").map((event) => [event, [{ hooks: [{ type: "command", command: hookCommand(current, event) }] }]]),
+    );
+    writeFileSync(file, JSON.stringify({ hooks: before }));
+    expect(await inspectHooks(profile)).toMatchObject({ installed: false, health: "broken" });
+
+    expect(await healHooks(profile, current, "darwin")).toBe(true);
+    expect(await inspectHooks(profile)).toMatchObject({ installed: true, health: "ok" });
+    expect(JSON.parse(readFileSync(file, "utf8")).hooks.UserPromptSubmit[0].hooks[0].command).toBe(hookCommand(current, "UserPromptSubmit"));
   });
 
   it("upgrades this install's unguarded hooks to the guarded form", async () => {

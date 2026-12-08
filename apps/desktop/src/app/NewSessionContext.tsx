@@ -6,12 +6,13 @@ import type { Project, ProjectEnvironment, SessionSummary } from "@hub/protocol"
 import { FolderGit2, FolderSearch, History, KeyRound, Lock, ShieldAlert, ShieldCheck } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import type { ReactNode } from "react";
-import { environmentCommand, recentSessionsIn } from "../lib/environments";
+import { recentSessionsIn, runCommand } from "../lib/environments";
 import { STATUS_LABEL, STATUS_TONE, timeAgo } from "../lib/format";
 import { hub, useHub } from "../lib/store";
 import { EnvironmentChip } from "../ui/EnvironmentChip";
 import { Button, StatusDot } from "../ui/kit";
 import { ScriptLine } from "../ui/ScriptLine";
+import { useHubctlPath } from "./useHubctlPath";
 
 /** Enough history to recognise the folder without turning the panel into a second session list. */
 const RECENT_SESSIONS = 5;
@@ -35,6 +36,7 @@ export function NewSessionContext({
 }) {
   const sessions = useHub((state) => state.devices[device]?.sessions ?? EMPTY_SESSIONS);
   const platform = useHub((state) => state.devices[device]?.info?.platform ?? "");
+  const hubctlPath = useHubctlPath(device);
   const folder = project?.directory ?? cwd.trim();
   const recent = recentSessionsIn(Object.values(sessions), folder, RECENT_SESSIONS);
 
@@ -76,9 +78,8 @@ export function NewSessionContext({
                   <VariableRow key={variable.name} name={variable.name} value={variable.value} secret={variable.secret} />
                 ))}
               </ul>
-              <div className="mt-3 space-y-1.5">
-                <ScriptLine command={environmentCommand(environment.name, platform)} />
-                <ScriptLine label="" command={`hubctl run --env ${environment.name} -- -p "…"`} />
+              <div className="mt-3">
+                <ScriptLine command={runCommand(environment.name, hubctlPath, platform)} />
               </div>
             </Panel>
           </motion.div>
@@ -103,7 +104,7 @@ export function NewSessionContext({
                 >
                   <StatusDot tone={STATUS_TONE[session.status]} size="sm" />
                   <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-200">{session.name}</span>
-                  {session.environment && <EnvironmentChip name={session.environment} />}
+                  {session.environment && <EnvironmentChip name={session.environment} inferred={session.environmentSource === "inferred"} />}
                   <span className="shrink-0 text-[11px] text-ink-500 tabular-nums">{timeAgo(session.lastActivityAt)}</span>
                 </button>
               </li>

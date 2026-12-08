@@ -35,7 +35,7 @@ that machine**, so the design defaults to deny.
 | Caller | Read | Drive sessions (start, message, answer, stop) | Settings, hooks |
 |---|---|---|---|
 | Local UI | ✓ | ✓ | ✓ |
-| Local API / hubctl (token) | ✓ | ✓ | – |
+| Local API / hubctl (token) | ✓ | ✓ | – (but see `environments.resolve` below) |
 | Paired device: read-only | ✓ | – | – |
 | Paired device: operator | ✓ | ✓ | – |
 | Paired device: full | ✓ | ✓ | ✓ |
@@ -46,6 +46,11 @@ that machine**, so the design defaults to deny.
   raise anyone's level.
 - The level is stamped by the host's shell from its own pairing store; a peer cannot claim one.
 - Forbidden calls return `FORBIDDEN` and are written to the audit log (`rpc.forbidden`).
+- `environments.resolve` hands an environment's variables, secrets included, to `hubctl run --env`. Only
+  the local UI and the local API token may call it, never a paired device at any level. The token sits in
+  `engine.json` next to the database that already holds those values, both readable by the owner only, so
+  it reaches nothing a local process of the owner could not read anyway. Each call is audited with the
+  environment, directory and variable names, never the values.
 - Every start, message, answer, stop and settings change is audited with actor, time, session and request.
 
 ## Data leaving the device
@@ -59,7 +64,9 @@ that machine**, so the design defaults to deny.
   - literal values of secret-named environment variables
 - "Sadece özet gönder" (summary-only) mode keeps tool inputs, outputs and model text on the device.
 - Webhook secrets never leave the device, not even to full-access peers.
-- Timeline events are deleted after the retention period (default 30 days).
+- Sessions are kept until the owner sets a retention (Settings → Behaviour); then sessions inactive for
+  longer are deleted with their timeline, except running ones and ones waiting for the owner. Shortening
+  it asks first with the number of sessions it deletes, and each sweep is audited (`session.expire`).
 - `claude auth status` output carries the account email and organisation. Only the auth method and plan are kept.
 
 ## Transport
@@ -83,7 +90,7 @@ that machine**, so the design defaults to deny.
 its own default: in `-p` mode a permission request is **denied**, never allowed.
 
 When the engine is not running at all (the app is closed, restarting or being updated), `hubctl` keeps every
-other hook event (session start, turn end, session end, run result) in `<data dir>/hook-spool/`, one file per
+other hook event (session start, prompt, turn end, session end, run result) in `<data dir>/hook-spool/`, one file per
 event, readable by the owner only. The engine replays them in order on its next start, before its API
 accepts requests, with the time each event happened, and deletes each file once handled. A permission
 request is never kept: it was already denied, and there is nothing left to answer. Only a refused or failed

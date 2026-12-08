@@ -12,6 +12,8 @@ const ACTION_LABEL: Record<string, string> = {
   "session.stop": "Durdurdu",
   "session.update": "Düzenledi",
   "session.delete": "Oturumu sildi",
+  "session.expire": "Saklama süresi dolan oturumları sildi",
+  "environment.resolve": "hubctl run ortam değişkenlerini aldı",
   "session.queue_send_now": "Sıradakileri hemen gönderdi",
   "session.queue_clear": "Sırayı temizledi",
   "session.observe": "claude -p oturumu kaydedildi",

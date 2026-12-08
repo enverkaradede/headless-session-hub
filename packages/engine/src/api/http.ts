@@ -76,7 +76,14 @@ export class LocalApi {
           const status = url.searchParams.get("status");
           const label = url.searchParams.get("label");
           const environment = url.searchParams.get("environment");
-          return call("sessions.list", { ...(status ? { status: status.split(",") } : {}), ...(label ? { label } : {}), ...(environment ? { environment } : {}) });
+          const before = url.searchParams.get("before");
+          const beforeId = url.searchParams.get("beforeId");
+          return call("sessions.list", {
+            ...(status ? { status: status.split(",") } : {}),
+            ...(label ? { label } : {}),
+            ...(environment ? { environment } : {}),
+            ...(before && beforeId ? { before: { lastActivityAt: Number(before), id: beforeId } } : {}),
+          });
         },
       },
       { method: "POST", pattern: /^\/v1\/sessions$/, handle: (_m, body) => call("sessions.start", body) },
@@ -119,6 +126,7 @@ export class LocalApi {
       { method: "DELETE", pattern: new RegExp(`^/v1/sessions/${UUID_SEGMENT}/queue$`), handle: (m) => call("sessions.clearQueue", { sessionId: m[1] }) },
       { method: "DELETE", pattern: new RegExp(`^/v1/sessions/${UUID_SEGMENT}$`), handle: (m) => call("sessions.delete", { sessionId: m[1] }) },
       { method: "POST", pattern: new RegExp(`^/v1/sessions/${UUID_SEGMENT}/queue/send$`), handle: (m) => call("sessions.sendQueued", { sessionId: m[1] }) },
+      { method: "POST", pattern: /^\/v1\/environments\/resolve$/, handle: (_m, body) => call("environments.resolve", body) },
       { method: "POST", pattern: /^\/v1\/hooks$/, handle: (_m, body, _u, signal) => this.compat.handle(HookEnvelope.parse(body), signal) },
     ];
   }

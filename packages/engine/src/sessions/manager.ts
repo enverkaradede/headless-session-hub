@@ -25,6 +25,7 @@ import {
   type StartSessionParams,
   type TimelineEvent,
   type WaitPolicy,
+  ATTENTION_STATUSES,
   StartSessionParams as StartSessionSchema,
 } from "@hub/protocol";
 import type { Clock } from "../clock.ts";
@@ -40,6 +41,9 @@ import { ASK_TOOL_HINT, endsWithQuestion } from "./questions.ts";
 import { translate, truncateText, type ResultInfo, type Translation } from "./translate.ts";
 
 const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+/** Never deleted by retention: someone is working on them or waiting for the owner. */
+const RETAINED_STATUSES: readonly SessionStatus[] = ["starting", "running", ...ATTENTION_STATUSES];
 /** Upper bound for one wait inside a hook; matches the longest configurable wait policy (7 days). */
 const HOOK_WAIT_TIMEOUT_SECONDS = 7 * 24 * 60 * 60;
 const INTERRUPT_TIMEOUT_MS = 5_000;
@@ -155,11 +159,11 @@ export class SessionManager {
     return { ...rest, openRequests, live: this.live.has(row.id) };
   }
 
-  list(filter: { status?: SessionStatus[] | undefined; label?: string | undefined; environment?: string | undefined; limit: number }): SessionSummary[] {
+  list(filter: { status?: SessionStatus[] | undefined; label?: string | undefined; environment?: string | undefined; limit: number; before?: { lastActivityAt: number; id: string } | undefined }): SessionSummary[] {
     const counts = this.deps.store.openRequestCounts();
     const environment = filter.environment;
     return this.deps.store
-      .listSessions(filter.limit)
+      .listSessions(filter.limit, filter.before)
       .filter((row) => !filter.status || filter.status.includes(row.status))
       .filter((row) => !filter.label || row.labels.includes(filter.label))
       .filter((row) => !environment || (row.environment !== null && sameEnvironmentName(row.environment, environment)))
@@ -228,6 +232,7 @@ export class SessionManager {
       awaitingReply: false,
       queuedMessages: [],
       environment: environment?.name ?? null,
+      environmentSource: environment ? "declared" : null,
       launch,
     };
     await this.preflight(profile, actor, row.id);
@@ -400,9 +405,11 @@ export class SessionManager {
     const next: Partial<SessionRow> = {};
     if (patch.name !== undefined) next.name = patch.name || "Untitled session";
     if (patch.labels !== undefined) next.labels = patch.labels;
-    // Relabelling only: the variables a session started with stay as they were.
+    // Relabelling only: the variables a session started with stay as they were. A choice made by hand, even
+    // "no environment", is final: a later prompt never guesses over it.
     if (patch.environment !== undefined) {
       next.environment = patch.environment === null ? null : resolveEnvironment(this.deps.settings().projects, row.cwd, patch.environment).name;
+      next.environmentSource = "owner";
     }
     this.deps.store.updateSession(sessionId, next);
     this.audit(actor, "session.update", sessionId, null, JSON.stringify(Object.keys(next)));
@@ -425,6 +432,40 @@ export class SessionManager {
     this.audit(actor, "session.delete", null, null, `id=${sessionId} name=${row.name} cwd=${row.cwd}`);
     this.deps.bus.emit({ type: "session.removed", sessionId });
     return { sessionId };
+  }
+
+  /**
+   * Sessions a retention of `days` would delete now: inactive for longer, not running (in the hub, or as a
+   * claude -p run in a long silent step), not waiting for the owner and with no open or deferred request.
+   * Whatever someone may still act on stays. A run that died without reporting its end keeps "running" and
+   * stays too, until the owner deletes it.
+   */
+  private expiredSessions(days: number): SessionRow[] {
+    const cutoff = this.deps.clock.now() - days * DAY_MS;
+    const pending = this.deps.store.sessionsWithPendingRequests();
+    return this.deps.store
+      .sessionsInactiveSince(cutoff)
+      .filter((row) => !this.live.has(row.id) && !RETAINED_STATUSES.includes(row.status) && !pending.has(row.id));
+  }
+
+  expiredCount(days: number): { count: number } {
+    return { count: this.expiredSessions(days).length };
+  }
+
+  /**
+   * The retention sweep: deletes what `expiredSessions` allows under the configured retention (nothing when
+   * sessions are kept forever), with one audit entry for the whole batch.
+   */
+  applyRetention(actor: Actor): number {
+    const days = this.deps.settings().sessionRetentionDays;
+    if (days === null) return 0;
+    const expired = this.expiredSessions(days);
+    for (const row of expired) {
+      this.deps.store.deleteSession(row.id);
+      this.deps.bus.emit({ type: "session.removed", sessionId: row.id });
+    }
+    if (expired.length > 0) this.audit(actor, "session.expire", null, null, `days=${days} sessions=${expired.length}`);
+    return expired.length;
   }
 
   /** Moves the sessions of renamed project environments along, so the old name does not linger as a tab. */
@@ -524,10 +565,11 @@ export class SessionManager {
   }
 
   /**
-   * Facts learned about a claude -p session after the fact (token totals read from its transcript). They are
-   * not activity: a run that ended hours ago must not jump to the top of the list as if it had just spoken.
+   * Facts learned about a claude -p session after the fact (token totals read from its transcript, a HUB_ENV
+   * seen on a later hook). They are not activity: a run that ended hours ago must not jump to the top of the
+   * list as if it had just spoken.
    */
-  compatAnnotate(sessionId: string, patch: Partial<Pick<SessionRow, "inputTokens" | "outputTokens" | "model">>): void {
+  compatAnnotate(sessionId: string, patch: Partial<Pick<SessionRow, "inputTokens" | "outputTokens" | "model" | "environment" | "environmentSource">>): void {
     this.deps.store.updateSession(sessionId, patch);
     this.emitSession(sessionId);
   }
@@ -636,13 +678,23 @@ export class SessionManager {
     }
   }
 
+  /**
+   * Variables of a launch. A hub session keeps those it started with. A claude -p run the hub resumes started
+   * outside it, so it gets its declared environment's variables, as `hubctl run --env` gave the first turn; a
+   * guessed environment adds none, since the run never asked for it.
+   */
+  private launchEnvironment(row: SessionRow): Record<string, string> | undefined {
+    if (row.launch.env || row.origin !== "hook" || !row.environment || row.environmentSource !== "declared") return row.launch.env;
+    return sessionEnvironment(resolveEnvironment(this.deps.settings().projects, row.cwd, row.environment), undefined);
+  }
+
   private buildOptions(row: SessionRow, profile: ClaudeProfile, live: LiveSession, executable: string, kind: "new" | "resume"): Options {
     const launch = row.launch;
     const askHook: HookCallback = (input, _toolUseId, { signal }) => this.onAskUserQuestionHook(row.id, live, input as PreToolUseHookInput, signal);
     const options: Options = {
       cwd: row.cwd,
       pathToClaudeCodeExecutable: executable,
-      env: this.deps.claude.childEnv(profile, launch.env),
+      env: this.deps.claude.childEnv(profile, this.launchEnvironment(row)),
       abortController: live.abort,
       // Resuming with -p does not restore the stored mode, so it is passed on every launch.
       permissionMode: launch.permissionMode as NonNullable<Options["permissionMode"]>,

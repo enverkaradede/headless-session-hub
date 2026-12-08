@@ -67,8 +67,10 @@ It then runs `tauri build` with `tauri.bundle.conf.json`. The NSIS installer (pe
    own `hubctl`; hooks that run another install's existing `hubctl` are left alone. Claude Code runs hook
    commands in bash (Git Bash on Windows).
 4. Optional, Settings → Projects: add a project folder and its environments (dev, next…) with their
-   variables. Sessions are filed under environment tabs; scripts name theirs with `HUB_ENV=dev`
-   (see [api.md](api.md#environments)).
+   variables. Sessions are filed under environment tabs. Scripts run with `hubctl run --env dev` (the
+   environment's variables included) or name theirs with `HUB_ENV=dev`; a run that names none is placed
+   by its prompt. "Claude'una öğret" on a project gives a CLAUDE.md section that makes your Claude start
+   its runs with an environment (see [api.md](api.md#environments)).
 
 ## Connecting devices (optional)
 

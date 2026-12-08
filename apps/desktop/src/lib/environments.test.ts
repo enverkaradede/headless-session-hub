@@ -1,6 +1,6 @@
 import type { Project, SessionSummary } from "@hub/protocol";
 import { describe, expect, it } from "vitest";
-import { ALL_ENVIRONMENTS, NO_ENVIRONMENT, draftProblem, environmentCommand, environmentTabs, environmentTone, matchesEnvironment, projectForCwd } from "./environments";
+import { ALL_ENVIRONMENTS, NO_ENVIRONMENT, claudeInstructions, draftProblem, environmentTabs, hubctlInvocation, environmentTone, matchesEnvironment, projectForCwd, runCommand } from "./environments";
 
 const session = (environment: string | null) => ({ environment }) as SessionSummary;
 const project = (directory: string): Project => ({ id: directory, name: directory, directory, environments: [] });
@@ -42,9 +42,33 @@ describe("project lookup in the form", () => {
     expect(projectForCwd(projects, "")).toBeNull();
   });
 
-  it("writes the script line in the device's shell", () => {
-    expect(environmentCommand("next", "darwin")).toBe('HUB_ENV=next claude -p "…"');
-    expect(environmentCommand("next", "win32")).toBe('$env:HUB_ENV="next"; claude -p "…"');
+  it("runs the bundled hubctl by its full path, quoted for the device's shell", () => {
+    expect(runCommand("next", "/Applications/Session Hub.app/Contents/MacOS/hubctl", "darwin")).toBe(`'/Applications/Session Hub.app/Contents/MacOS/hubctl' run --env next -- -p "…"`);
+    expect(runCommand("next", "C:\\Program Files\\Session Hub\\hubctl.exe", "win32")).toBe(`& "C:\\Program Files\\Session Hub\\hubctl.exe" run --env next -- -p "…"`);
+    expect(runCommand("dev", null, "darwin")).toBe(`hubctl run --env dev -- -p "…"`);
+  });
+
+  it("quotes a path for bash even with a quote in it, and with forward slashes for Git Bash on Windows", () => {
+    expect(hubctlInvocation("/Users/o'neil/hubctl", "bash")).toBe(`'/Users/o'\\''neil/hubctl'`);
+    expect(hubctlInvocation("C:\\Program Files\\Session Hub\\hubctl.exe", "bash")).toBe(`'C:/Program Files/Session Hub/hubctl.exe'`);
+  });
+
+  it("teaches Claude the environments and variable names, never a value", () => {
+    const shop: Project = {
+      id: "p",
+      name: "shop",
+      directory: "/work/shop",
+      environments: [
+        { id: "e1", name: "dev", variables: [{ name: "BASE_URL", value: "https://dev.example.test", secret: false }, { name: "QA_PASSWORD", value: "pw-dev-123", secret: true }] },
+        { id: "e2", name: "next", variables: [{ name: "BASE_URL", value: "https://next.example.test", secret: false }] },
+      ],
+    };
+    const text = claudeInstructions(shop, "/Applications/Session Hub.app/Contents/MacOS/hubctl");
+    expect(text).toContain("environments: dev, next.");
+    expect(text).toContain(`'/Applications/Session Hub.app/Contents/MacOS/hubctl' run --env dev -- -p "<prompt>"`);
+    expect(text).toContain("($BASE_URL, $QA_PASSWORD)");
+    expect(text).not.toContain("example.test");
+    expect(text).not.toContain("pw-dev-123");
   });
 });
 

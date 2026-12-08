@@ -5,6 +5,7 @@ import {
   EngineSettings,
   type AuditEntry,
   type EndReason,
+  type EnvironmentSource,
   type PendingRequest,
   type Question,
   type RequestAnswer,
@@ -95,6 +96,11 @@ const MIGRATIONS: readonly string[] = [
   // v5: the test environment a session ran against (dev, next…).
   `ALTER TABLE sessions ADD COLUMN environment TEXT;
    CREATE INDEX sessions_environment ON sessions(environment);`,
+  // v6: where the environment came from (an environment set before this was declared or set by hand), and
+  // the index the session list pages and the retention sweep walk.
+  `ALTER TABLE sessions ADD COLUMN environment_source TEXT;
+   UPDATE sessions SET environment_source = 'declared' WHERE environment IS NOT NULL;
+   CREATE INDEX sessions_last_activity ON sessions(last_activity_at);`,
 ];
 
 /** Launch parameters kept so a closed session can be resumed with the same options. */
@@ -169,6 +175,7 @@ function toSession(row: Row): SessionRow {
     awaitingReply: num(row, "awaiting_reply") === 1,
     queuedMessages: json<string[]>(row, "queued_messages", []),
     environment: strOrNull(row, "environment"),
+    environmentSource: strOrNull(row, "environment_source") as EnvironmentSource | null,
     launch: json<LaunchConfig>(row, "launch", { permissionMode: "default" }),
   };
 }
@@ -231,6 +238,7 @@ const SESSION_COLUMNS: Record<keyof SessionRow, string> = {
   awaitingReply: "awaiting_reply",
   queuedMessages: "queued_messages",
   environment: "environment",
+  environmentSource: "environment_source",
   launch: "launch",
 };
 const JSON_SESSION_FIELDS = new Set<keyof SessionRow>(["labels", "usageLimit", "queuedMessages", "launch"]);
@@ -295,8 +303,23 @@ export class Store {
     return row ? toSession(row) : null;
   }
 
-  listSessions(limit: number): SessionRow[] {
-    return (this.db.prepare("SELECT * FROM sessions ORDER BY last_activity_at DESC LIMIT ?").all(limit) as Row[]).map(toSession);
+  /**
+   * The most recently active sessions, or with `before` the next page after a list ending at that session.
+   * Ordered by activity, then id, so a page boundary inside one millisecond loses nothing.
+   */
+  listSessions(limit: number, before?: { lastActivityAt: number; id: string }): SessionRow[] {
+    const rows =
+      before === undefined
+        ? this.db.prepare("SELECT * FROM sessions ORDER BY last_activity_at DESC, id DESC LIMIT ?").all(limit)
+        : this.db
+            .prepare("SELECT * FROM sessions WHERE last_activity_at < ? OR (last_activity_at = ? AND id < ?) ORDER BY last_activity_at DESC, id DESC LIMIT ?")
+            .all(before.lastActivityAt, before.lastActivityAt, before.id, limit);
+    return (rows as Row[]).map(toSession);
+  }
+
+  /** Sessions whose last activity is before `ts`: candidates for the retention sweep, which decides what may go. */
+  sessionsInactiveSince(ts: number): SessionRow[] {
+    return (this.db.prepare("SELECT * FROM sessions WHERE last_activity_at < ?").all(ts) as Row[]).map(toSession);
   }
 
   /** Removes a session; its events and requests go with it (ON DELETE CASCADE). */
@@ -312,6 +335,12 @@ export class Store {
   sessionsWithStatus(statuses: readonly SessionStatus[]): SessionRow[] {
     const placeholders = statuses.map(() => "?").join(", ");
     return (this.db.prepare(`SELECT * FROM sessions WHERE status IN (${placeholders})`).all(...statuses) as Row[]).map(toSession);
+  }
+
+  /** Sessions with a request someone may still answer (open, or deferred until the owner is back). */
+  sessionsWithPendingRequests(): Set<string> {
+    const rows = this.db.prepare("SELECT DISTINCT session_id FROM requests WHERE state IN ('open', 'deferred')").all() as Row[];
+    return new Set(rows.map((row) => str(row, "session_id")));
   }
 
   openRequestCounts(): Map<string, number> {
@@ -335,10 +364,6 @@ export class Store {
   timelineBefore(sessionId: string, beforeSeq: number, limit: number): TimelineEvent[] {
     const rows = this.db.prepare("SELECT * FROM events WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?").all(sessionId, beforeSeq, limit) as Row[];
     return rows.reverse().map(toEvent);
-  }
-
-  purgeEventsBefore(ts: number): number {
-    return Number(this.db.prepare("DELETE FROM events WHERE ts < ?").run(ts).changes);
   }
 
   // ── requests ──

@@ -2,6 +2,7 @@
 import type { EngineSettings } from "@hub/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { rpc } from "../../lib/ipc";
+import { hub } from "../../lib/store";
 import { useToasts } from "../../ui/toasts";
 
 export function useEngineSettings(device: string) {
@@ -35,6 +36,7 @@ export function useEngineSettings(device: string) {
           const saved = await rpc(device, "settings.update", patch);
           confirmed.current = saved;
           setSettings(saved);
+          if (saved.archiveAfterDays !== undefined) hub.setArchiveAfterDays(device, saved.archiveAfterDays);
           if (success) push("success", success);
         } catch (err) {
           setSettings(confirmed.current);

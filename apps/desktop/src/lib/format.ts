@@ -14,13 +14,14 @@ export const STATUS_LABEL: Record<SessionStatus, string> = {
   deferred: "Ertelendi",
 };
 
+/** Running work is the lit, green dot; finished work goes quiet (see Tone). */
 export const STATUS_TONE: Record<SessionStatus, Tone> = {
   starting: "busy",
-  running: "busy",
+  running: "working",
   waiting_input: "attention",
   waiting_permission: "attention",
-  idle: "idle",
-  done: "ok",
+  idle: "ready",
+  done: "idle",
   error: "error",
   usage_limit: "error",
   deferred: "deferred",

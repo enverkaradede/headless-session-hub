@@ -6,14 +6,14 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { environmentKey, projectForCwd, projectsOf } from "../lib/environments";
 import { rpc } from "../lib/ipc";
 import { useHub } from "../lib/store";
-import { EnvironmentChip, EnvironmentDot } from "../ui/EnvironmentChip";
+import { EnvironmentChip, EnvironmentDot, INFERRED_ENVIRONMENT_HINT } from "../ui/EnvironmentChip";
 import { useToasts } from "../ui/toasts";
 
 const POPOVER_SPRING = { type: "spring", stiffness: 520, damping: 36 } as const;
 
 export function EnvironmentPicker({ session, device, canOperate }: { session: SessionSummary; device: string; canOperate: boolean }) {
   const [open, setOpen] = useState(false);
-  if (!canOperate) return session.environment ? <EnvironmentChip name={session.environment} /> : null;
+  if (!canOperate) return session.environment ? <EnvironmentChip name={session.environment} inferred={session.environmentSource === "inferred"} /> : null;
   return (
     <div className="relative">
       <button
@@ -25,7 +25,7 @@ export function EnvironmentPicker({ session, device, canOperate }: { session: Se
         className="group flex items-center gap-1 rounded-md transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-beacon-400/60 focus-visible:outline-none"
       >
         {session.environment ? (
-          <EnvironmentChip name={session.environment} />
+          <EnvironmentChip name={session.environment} inferred={session.environmentSource === "inferred"} />
         ) : (
           <span className="inline-flex h-5 items-center gap-1 rounded-md border border-dashed border-white/15 px-1.5 text-[11px] text-ink-500 group-hover:text-ink-200">
             <Layers className="size-3" />
@@ -115,6 +115,7 @@ function PickerMenu({ session, device, onClose }: { session: SessionSummary; dev
       className="absolute top-7 left-0 z-40 w-[230px] rounded-xl border border-white/[0.08] bg-gradient-to-b from-harbor-850 to-harbor-900 p-1.5 shadow-[0_20px_50px_-20px_rgba(0,0,0,0.9)]"
     >
       <div className="px-2 pt-1 pb-1.5 text-[10.5px] font-semibold tracking-wide text-ink-500 uppercase">Ortam</div>
+      {session.environmentSource === "inferred" && <p className="px-2 pb-1.5 text-[11.5px] leading-snug text-ink-400">{INFERRED_ENVIRONMENT_HINT}. Seçtiğin kalıcı olur.</p>}
       {defined === null ? (
         <div className="px-2 py-2 text-[12px] text-ink-500">Yükleniyor…</div>
       ) : (

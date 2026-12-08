@@ -6,7 +6,7 @@ import type { ClaudeProfile } from "@hub/protocol";
 import { expandHome } from "../claude.ts";
 import { EngineError } from "../errors.ts";
 
-export const HOOK_EVENTS = ["SessionStart", "SessionEnd", "Stop", "Notification", "PermissionRequest"] as const;
+export const HOOK_EVENTS = ["SessionStart", "SessionEnd", "Stop", "Notification", "PermissionRequest", "UserPromptSubmit"] as const;
 /** Claude Code's default for command hooks; the hub answers just before it (see PERMISSION_HOOK_BUDGET_MS). */
 const PERMISSION_HOOK_TIMEOUT_SECONDS = 600;
 const STATUS_HOOK_TIMEOUT_SECONDS = 10;

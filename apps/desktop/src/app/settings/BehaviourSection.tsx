@@ -4,6 +4,7 @@ import { Clock, Cpu, EyeOff, ShieldAlert, Timer } from "lucide-react";
 import { PERMISSION_MODES } from "../../lib/format";
 import { Card, Row, Segmented, Select, TextField, Toggle } from "../../ui/kit";
 import { ModelPicker } from "../../ui/ModelPicker";
+import { RetentionCard } from "./RetentionCard";
 
 interface SectionProps {
   device: string;
@@ -23,7 +24,7 @@ function toInt(value: string, min: number, max: number): number | null {
   return Number.isFinite(parsed) && parsed >= min && parsed <= max ? parsed : null;
 }
 
-export function BehaviourSection({ settings, update }: SectionProps) {
+export function BehaviourSection({ device, settings, update }: SectionProps) {
   const policy = settings.defaultWaitPolicy;
   const minutes = policy.mode === "wait" ? DEFAULT_WAIT_MINUTES : policy.minutes;
   const setPolicy = (mode: WaitPolicy["mode"], nextMinutes = minutes) =>
@@ -87,18 +88,9 @@ export function BehaviourSection({ settings, update }: SectionProps) {
         <Row label="Ücretli krediye geçince durdur" hint="Abonelikte 'usage credits' açıksa limit aşımı ücretli devam eder. Açıkken oturum duraklar ve kararını bekler.">
           <Toggle label="Ücretli krediye geçince durdur" checked={settings.pauseOnOverage} onChange={(next) => void update({ pauseOnOverage: next })} />
         </Row>
-        <Row label="Olay saklama süresi (gün)" hint="Bu süreden eski zaman çizelgesi kayıtları silinir. Oturum özetleri kalır.">
-          <TextField
-            label="Gün"
-            value={String(settings.eventRetentionDays)}
-            onCommit={(value) => {
-              const next = toInt(value, 1, 3650);
-              if (next !== null) void update({ eventRetentionDays: next }, "Kaydedildi");
-            }}
-            className="w-20 text-center"
-          />
-        </Row>
       </Card>
+
+      <RetentionCard device={device} settings={settings} update={update} />
 
       <Card title="Gizlilik" icon={EyeOff}>
         <Row label="Uzak cihazlara sadece özet gönder" hint="Açıkken eşleşen cihazlar komutları, dosya içeriklerini ve model metnini görmez; sadece durum, istek ve sonuçlar gider. Gizli bilgiler her durumda maskelenir.">

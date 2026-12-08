@@ -69,6 +69,13 @@ export const UsageLimitInfo = z.object({
 });
 export type UsageLimitInfo = z.infer<typeof UsageLimitInfo>;
 
+/**
+ * declared: HUB_ENV of the run, or chosen when the hub started it · inferred: guessed from the prompt because
+ * nothing declared one · owner: set (or cleared) by hand, never guessed over.
+ */
+export const EnvironmentSource = z.enum(["declared", "inferred", "owner"]);
+export type EnvironmentSource = z.infer<typeof EnvironmentSource>;
+
 export const SessionSummary = z.object({
   id: z.string().uuid(),
   name: z.string(),
@@ -100,6 +107,8 @@ export const SessionSummary = z.object({
   queuedMessages: z.array(z.string()).default([]),
   /** Test environment the session ran against ("dev", "next"); null when none was given. Absent from 0.2.x engines. */
   environment: z.string().nullable().default(null),
+  /** Where `environment` came from; null when nothing set it. Absent from engines before 0.5. */
+  environmentSource: EnvironmentSource.nullable().default(null),
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
@@ -309,7 +318,13 @@ export const EngineSettings = z.object({
   allowNonSubscriptionAuth: z.boolean(),
   /** Peers receive status and metadata only, never tool inputs/outputs. */
   summaryOnlyForPeers: z.boolean(),
-  eventRetentionDays: z.number().int().min(1).max(3650),
+  /**
+   * Sessions whose last activity is older than this many days are deleted with their timeline; null keeps
+   * them forever. Running sessions and sessions waiting for the owner are never deleted. Absent before 0.5.
+   */
+  sessionRetentionDays: z.number().int().min(1).max(3650).nullable(),
+  /** The session list moves quiet sessions older than this many days under "Arşiv". Absent before 0.5. */
+  archiveAfterDays: z.number().int().min(1).max(365),
   claudePath: z.string().nullable(),
   /** Model for new sessions unless the start request names one; null = the profile's own default. */
   defaultModel: z.string().trim().min(1).max(100).nullable(),
@@ -322,6 +337,9 @@ export const EngineSettings = z.object({
 });
 export type EngineSettings = z.infer<typeof EngineSettings>;
 
+/** Read for engines that do not send `archiveAfterDays` yet. */
+export const DEFAULT_ARCHIVE_AFTER_DAYS = 2;
+
 export const DEFAULT_SETTINGS: EngineSettings = {
   profiles: [{ id: DEFAULT_PROFILE_ID, name: "Default", configDir: null }],
   defaultProfileId: DEFAULT_PROFILE_ID,
@@ -331,7 +349,8 @@ export const DEFAULT_SETTINGS: EngineSettings = {
   pauseOnOverage: true,
   allowNonSubscriptionAuth: false,
   summaryOnlyForPeers: false,
-  eventRetentionDays: 30,
+  sessionRetentionDays: null,
+  archiveAfterDays: DEFAULT_ARCHIVE_AFTER_DAYS,
   claudePath: null,
   defaultModel: null,
   defaultPermissionMode: "auto",
@@ -377,6 +396,11 @@ export const ListSessionsParams = z.object({
   /** Case-insensitive environment name. */
   environment: z.string().optional(),
   limit: z.number().int().min(1).max(500).default(200),
+  /**
+   * The next page of an older list: sessions ordered after the last one received, given by its last activity
+   * (ms) and id, so sessions that share a millisecond are never skipped. Ignored before 0.5.
+   */
+  before: z.object({ lastActivityAt: z.number().int(), id: z.string() }).optional(),
 });
 
 export const TimelineParams = z.object({
@@ -470,6 +494,13 @@ export const RpcSchemas = {
   /** Resumes with the queued messages now instead of waiting for the claude -p process to report its end. */
   "sessions.sendQueued": SessionIdParams,
   "catalog.list": CatalogParams,
+  /** How many sessions a retention of `days` would delete right now (the settings page confirms with it). */
+  "sessions.expiredCount": z.object({ days: z.number().int().min(1).max(3650) }),
+  /**
+   * The variables of the environment `environment` of the project holding `cwd`, secrets included, for
+   * `hubctl run --env`. Local callers only: never a paired device.
+   */
+  "environments.resolve": z.object({ cwd: z.string().min(1).max(4096), environment: EnvironmentName }),
   "settings.get": z.object({}),
   "settings.update": EngineSettings.partial(),
   "hooks.status": z.object({}),
@@ -527,6 +558,13 @@ export const AuditEntry = z.object({
 });
 export type AuditEntry = z.infer<typeof AuditEntry>;
 
+/** An environment as a run gets it. `defined` is false when the project has no environment of that name. */
+export interface ResolvedEnvironment {
+  name: string;
+  defined: boolean;
+  variables: Record<string, string>;
+}
+
 export interface RpcResults {
   "engine.info": EngineInfo;
   "sessions.list": SessionSummary[];
@@ -543,6 +581,8 @@ export interface RpcResults {
   "sessions.delete": { sessionId: string };
   "sessions.sendQueued": SessionSummary;
   "catalog.list": Catalog;
+  "sessions.expiredCount": { count: number };
+  "environments.resolve": ResolvedEnvironment;
   "settings.get": EngineSettings;
   "settings.update": EngineSettings;
   "hooks.status": HooksStatus;
