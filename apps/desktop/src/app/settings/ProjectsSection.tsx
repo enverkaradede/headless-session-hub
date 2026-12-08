@@ -4,7 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Bot, Check, ChevronDown, Eye, EyeOff, FolderGit2, FolderKanban, FolderPlus, KeyRound, Layers, Lock, LockOpen, Plus, ShieldAlert, Trash2, Undo2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { claudeInstructions, draftProblem, environmentKey, isAllowedDirectory, projectsOf, runCommand } from "../../lib/environments";
+import { SUGGESTED_WORK_ITEM_STATES, claudeInstructions, draftProblem, environmentKey, isAllowedDirectory, parseWorkItemStates, projectsOf, runCommand } from "../../lib/environments";
 import { isDeliberateConfirm } from "../../lib/confirm";
 import { LOCAL } from "../../lib/ipc";
 import { useHub } from "../../lib/store";
@@ -238,6 +238,7 @@ function ProjectCard({ project, platform, hubctlPath, allowed, onAllow, onChange
                 expanded={openId === environment.id}
                 onToggle={() => setOpenId((current) => (current === environment.id ? null : environment.id))}
                 siblings={project.environments.filter((other) => other.id !== environment.id).map((other) => environmentKey(other.name))}
+                statesElsewhere={new Map(project.environments.filter((other) => other.id !== environment.id).flatMap((other) => (other.workItemStates ?? []).map((state) => [state.toLowerCase(), other.name] as const)))}
                 onChange={(next, success) => onChange({ ...project, environments: project.environments.map((item) => (item.id === next.id ? next : item)) }, success)}
                 onDelete={() => void onChange({ ...project, environments: project.environments.filter((item) => item.id !== environment.id) }, `${environment.name} ortamı kaldırıldı`)}
               />
@@ -337,12 +338,14 @@ function draftsEqual(drafts: readonly VariableDraft[], environment: ProjectEnvir
   );
 }
 
-function EnvironmentRow({ environment, platform, hubctlPath, expanded, siblings, onToggle, onChange, onDelete }: {
+function EnvironmentRow({ environment, platform, hubctlPath, expanded, siblings, statesElsewhere, onToggle, onChange, onDelete }: {
   environment: ProjectEnvironment;
   platform: string;
   hubctlPath: string | null;
   expanded: boolean;
   siblings: readonly string[];
+  /** Work item states other environments of the project already take (lower case → environment). */
+  statesElsewhere: ReadonlyMap<string, string>;
   onToggle: () => void;
   onChange: (next: ProjectEnvironment, success?: string) => Promise<unknown>;
   onDelete: () => void;
@@ -386,6 +389,7 @@ function EnvironmentRow({ environment, platform, hubctlPath, expanded, siblings,
           <span className="text-[11.5px] text-ink-500">
             {environment.variables.length === 0 ? "değişken yok" : `${environment.variables.length} değişken`}
             {secrets > 0 && ` · ${secrets} gizli`}
+            {(environment.workItemStates ?? []).length > 0 && ` · ${(environment.workItemStates ?? []).join(", ")}`}
           </span>
           <motion.span animate={{ rotate: expanded ? 180 : 0 }} transition={LIST_SPRING} className="ml-auto text-ink-500">
             <ChevronDown className="size-3.5" />
@@ -403,6 +407,8 @@ function EnvironmentRow({ environment, platform, hubctlPath, expanded, siblings,
                 <TextField label="Ortam adı" value={environment.name} onCommit={rename} mono className="h-7 w-[180px]" />
                 <span className="text-[11.5px] text-ink-500">Değişince bu projedeki oturumlar da yeni ada geçer.</span>
               </div>
+
+              <WorkItemStatesField environment={environment} statesElsewhere={statesElsewhere} onChange={onChange} />
 
               <div>
                 <div className="mb-1.5 flex items-center gap-2 text-[12px] text-ink-400">
@@ -449,6 +455,53 @@ function EnvironmentRow({ environment, platform, hubctlPath, expanded, siblings,
           </motion.div>
         )}
       </AnimatePresence>
+    </div>
+  );
+}
+
+/**
+ * Which work item states are tested in this environment ("Next Merged" on next). Claude learns the rule from
+ * "Claude'una öğret", and a prompt that states one ("State: Next Merged") files its run here.
+ */
+function WorkItemStatesField({ environment, statesElsewhere, onChange }: {
+  environment: ProjectEnvironment;
+  statesElsewhere: ReadonlyMap<string, string>;
+  onChange: (next: ProjectEnvironment, success?: string) => Promise<unknown>;
+}) {
+  const [conflict, setConflict] = useState<string | null>(null);
+  const states = environment.workItemStates ?? [];
+  const suggestion = SUGGESTED_WORK_ITEM_STATES[environmentKey(environment.name)];
+  const commit = (next: string[]) => {
+    const taken = next.find((state) => statesElsewhere.has(state.toLowerCase()));
+    if (taken) {
+      setConflict(`${taken} zaten ${statesElsewhere.get(taken.toLowerCase())} ortamında`);
+      return;
+    }
+    setConflict(null);
+    if (next.join("\u0000") !== states.join("\u0000")) void onChange({ ...environment, workItemStates: next }, `${environment.name} iş durumları kaydedildi`);
+  };
+  return (
+    <div className="flex items-start gap-3">
+      <span className="mt-1.5 w-[92px] shrink-0 text-[12px] text-ink-400">İş durumu</span>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <TextField label="İş durumları" value={states.join(", ")} placeholder={suggestion ?? "Örn. Next Merged"} onCommit={(raw) => commit(parseWorkItemStates(raw))} className="h-7 w-[220px]" />
+          {states.length === 0 && suggestion && !statesElsewhere.has(suggestion.toLowerCase()) && (
+            <motion.button
+              type="button"
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.95 }}
+              onClick={() => commit([suggestion])}
+              className="inline-flex h-6 items-center rounded-md border border-dashed border-white/15 px-2 text-[11.5px] text-ink-400 transition-colors hover:border-white/25 hover:text-ink-50"
+            >
+              + {suggestion}
+            </motion.button>
+          )}
+        </div>
+        <p className={`mt-1 text-[11.5px] leading-relaxed ${conflict ? "text-rose-glow" : "text-ink-500"}`}>
+          {conflict ?? "Bu durumdaki ADO iş maddeleri bu ortamda test edilir. Claude'una öğret metnine kural olarak girer; prompt'unda \"State: …\" geçen çalışma da bu ortama yazılır."}
+        </p>
+      </div>
     </div>
   );
 }

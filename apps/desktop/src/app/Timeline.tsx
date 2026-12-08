@@ -1,5 +1,5 @@
 /** Chat-style timeline: user/assistant bubbles, collapsible tool calls paired with their results, system lines. */
-import type { TimelineEvent } from "@hub/protocol";
+import type { AttachmentRef, TimelineEvent } from "@hub/protocol";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Brain, Check, ChevronRight, CircleAlert, Copy, FileText, Flag, Globe, Hammer, MessageCircleQuestion, Send, ShieldQuestion, SquareTerminal } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -7,6 +7,7 @@ import { memo, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { formatClock, formatCost, noticeText } from "../lib/format";
+import { MessageAttachments } from "./MessageAttachments";
 import { SubagentCard } from "./SubagentPane";
 import { handbackReport, isSubagentCall, type SubagentInfo } from "./subagents";
 
@@ -151,17 +152,30 @@ function HandbackRow({ report }: { report: string }) {
   );
 }
 
+/** The attachments a user message carried; events from older engines have none. */
+function userMessageAttachments(data: unknown): AttachmentRef[] {
+  if (!data || typeof data !== "object" || !("attachments" in data) || !Array.isArray(data.attachments)) return [];
+  return data.attachments as AttachmentRef[];
+}
+
 function EventRow({ event }: { event: TimelineEvent }) {
   switch (event.kind) {
-    case "user_message":
+    case "user_message": {
+      const attachments = userMessageAttachments(event.data);
       return (
-        <div className="group flex justify-end gap-1.5">
-          <CopyButton text={event.text} />
-          <div className="max-w-[78%] rounded-2xl rounded-tr-md border border-beacon-400/20 bg-gradient-to-b from-beacon-400/[0.13] to-beacon-400/[0.06] px-4 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap text-ink-50">
-            {event.text}
-          </div>
+        <div className="flex flex-col items-end gap-1.5">
+          {event.text.trim() !== "" && (
+            <div className="group flex w-full justify-end gap-1.5">
+              <CopyButton text={event.text} />
+              <div className="max-w-[78%] rounded-2xl rounded-tr-md border border-beacon-400/20 bg-gradient-to-b from-beacon-400/[0.13] to-beacon-400/[0.06] px-4 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap text-ink-50">
+                {event.text}
+              </div>
+            </div>
+          )}
+          {attachments.length > 0 && <MessageAttachments sessionId={event.sessionId} attachments={attachments} />}
         </div>
       );
+    }
     case "assistant_text":
       return (
         <div className="group flex gap-1.5">

@@ -196,6 +196,13 @@ describe("project settings", () => {
     expect(maskText(`logging in with ${PASSWORD} now`)).not.toContain(PASSWORD);
   });
 
+  it("rejects a work item state mapped to two environments of one project", () => {
+    const h = harnessWithRpc();
+    const both = project(h.workDir, [{ name: "dev" }, { name: "next" }]);
+    const mapped = { ...both, environments: both.environments.map((environment) => ({ ...environment, workItemStates: ["Resolved"] })) };
+    expect(() => h.settings.update({ projects: [mapped] })).toThrow(/Resolved is mapped to both dev and next/);
+  });
+
   it("rejects duplicate environment names, reserved HUB_ variables and auth variables", () => {
     const h = harnessWithRpc();
     expect(() => h.settings.update({ projects: [project(h.workDir, [{ name: "dev" }, { name: "DEV" }])] })).toThrow(/two environments/);

@@ -3,6 +3,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import {
   DEFAULT_SETTINGS,
   EngineSettings,
+  type AttachmentRef,
   type AuditEntry,
   type EndReason,
   type EnvironmentSource,
@@ -101,6 +102,8 @@ const MIGRATIONS: readonly string[] = [
   `ALTER TABLE sessions ADD COLUMN environment_source TEXT;
    UPDATE sessions SET environment_source = 'declared' WHERE environment IS NOT NULL;
    CREATE INDEX sessions_last_activity ON sessions(last_activity_at);`,
+  // v7: attachments of queued messages, index for index with queued_messages.
+  `ALTER TABLE sessions ADD COLUMN queued_attachments TEXT;`,
 ];
 
 /** Launch parameters kept so a closed session can be resumed with the same options. */
@@ -118,6 +121,8 @@ export interface LaunchConfig {
 
 export interface SessionRow extends Omit<SessionSummary, "openRequests" | "live"> {
   launch: LaunchConfig;
+  /** Attachments of each queued message, index for index with queuedMessages. */
+  queuedAttachments: AttachmentRef[][];
 }
 
 export interface StoredRequest {
@@ -174,6 +179,7 @@ function toSession(row: Row): SessionRow {
     lastMessagePreview: strOrNull(row, "last_message_preview"),
     awaitingReply: num(row, "awaiting_reply") === 1,
     queuedMessages: json<string[]>(row, "queued_messages", []),
+    queuedAttachments: json<AttachmentRef[][]>(row, "queued_attachments", []),
     environment: strOrNull(row, "environment"),
     environmentSource: strOrNull(row, "environment_source") as EnvironmentSource | null,
     launch: json<LaunchConfig>(row, "launch", { permissionMode: "default" }),
@@ -237,11 +243,12 @@ const SESSION_COLUMNS: Record<keyof SessionRow, string> = {
   lastMessagePreview: "last_message_preview",
   awaitingReply: "awaiting_reply",
   queuedMessages: "queued_messages",
+  queuedAttachments: "queued_attachments",
   environment: "environment",
   environmentSource: "environment_source",
   launch: "launch",
 };
-const JSON_SESSION_FIELDS = new Set<keyof SessionRow>(["labels", "usageLimit", "queuedMessages", "launch"]);
+const JSON_SESSION_FIELDS = new Set<keyof SessionRow>(["labels", "usageLimit", "queuedMessages", "queuedAttachments", "launch"]);
 
 function encodeSessionValue(key: keyof SessionRow, value: unknown): SQLInputValue {
   if (JSON_SESSION_FIELDS.has(key)) return value == null ? null : JSON.stringify(value);
@@ -335,6 +342,19 @@ export class Store {
   sessionsWithStatus(statuses: readonly SessionStatus[]): SessionRow[] {
     const placeholders = statuses.map(() => "?").join(", ");
     return (this.db.prepare(`SELECT * FROM sessions WHERE status IN (${placeholders})`).all(...statuses) as Row[]).map(toSession);
+  }
+
+  /** An attachment a sent message of the session carried, from its timeline event. */
+  attachmentRef(sessionId: string, attachmentId: string): AttachmentRef | null {
+    const rows = this.db
+      .prepare("SELECT data FROM events WHERE session_id = ? AND kind = 'user_message' AND data LIKE ?")
+      .all(sessionId, `%${attachmentId}%`) as Row[];
+    for (const row of rows) {
+      const data = json<{ attachments?: AttachmentRef[] } | null>(row, "data", null);
+      const ref = data?.attachments?.find((candidate) => candidate.id === attachmentId);
+      if (ref) return ref;
+    }
+    return null;
   }
 
   /** Sessions with a request someone may still answer (open, or deferred until the owner is back). */

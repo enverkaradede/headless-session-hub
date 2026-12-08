@@ -1,5 +1,6 @@
 /** Push-based async iterable feeding user messages into a streaming-input Agent SDK query. */
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { UserContentBlock } from "../attachments.ts";
 
 export class InputQueue implements AsyncIterable<SDKUserMessage> {
   private readonly buffered: SDKUserMessage[] = [];
@@ -12,6 +13,11 @@ export class InputQueue implements AsyncIterable<SDKUserMessage> {
 
   pushText(text: string): void {
     this.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null });
+  }
+
+  /** A message with attachments: its text and files as content blocks. */
+  pushContent(content: UserContentBlock[]): void {
+    this.push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null });
   }
 
   push(message: SDKUserMessage): void {

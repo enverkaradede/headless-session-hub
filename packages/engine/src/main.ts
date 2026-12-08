@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { execFile } from "node:child_process";
 import { getSessionMessages, query } from "@anthropic-ai/claude-agent-sdk";
-import { PROTOCOL_VERSION, RpcRequestEnvelope, type AuthState, type ClaudeProfile, type EngineInfo, type EngineOutbound } from "@hub/protocol";
+import { ENGINE_FEATURES, PROTOCOL_VERSION, RpcRequestEnvelope, type AuthState, type ClaudeProfile, type EngineInfo, type EngineOutbound } from "@hub/protocol";
 import { LocalApi } from "./api/http.ts";
 import { apiKeySourceIsNonSubscription, authAllowsStart, buildChildEnv, claudeVersion, readAuthState, resolveClaudeExecutable } from "./claude.ts";
 import { ReplayClock, systemClock } from "./clock.ts";
@@ -20,6 +20,7 @@ import { EngineError } from "./errors.ts";
 import { EventBus, type LifecycleSink } from "./events.ts";
 import { CompatLayer, type SessionUsage, type UsageReader } from "./hooks/compat.ts";
 import { HOOK_SPOOL_DIR, drainHookSpool } from "./hooks/spool.ts";
+import { AttachmentStore, ATTACHMENTS_DIR } from "./attachments.ts";
 import { healHooks } from "./hooks/install.ts";
 import { log } from "./log.ts";
 import { peerEvent, RpcDispatcher } from "./rpc.ts";
@@ -190,7 +191,8 @@ async function main(): Promise<void> {
   };
   // Hook events kept while the engine was down are replayed at the time they happened (see hooks/spool.ts).
   const clock = new ReplayClock(systemClock);
-  const manager = new SessionManager({ store, bus, clock, queryFn: query, claude, lifecycle, settings: () => settings.get() });
+  const attachments = new AttachmentStore(path.join(dataDir, ATTACHMENTS_DIR));
+  const manager = new SessionManager({ store, bus, clock, queryFn: query, claude, lifecycle, settings: () => settings.get(), attachments });
   manager.recover();
 
   const hubctlPath = values.hubctl ?? null;
@@ -206,6 +208,7 @@ async function main(): Promise<void> {
     claudeVersion: version,
     auth: claude.cachedAuth(),
     apiPort,
+    features: [ENGINE_FEATURES.attachments],
   });
   const refreshAuth = async (): Promise<AuthState[]> => {
     claude.invalidate();

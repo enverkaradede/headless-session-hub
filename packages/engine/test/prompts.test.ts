@@ -23,7 +23,15 @@ function qaProject(directory: string): Project {
       { name: "QA_PASSWORD", value: PASSWORD, secret: true },
     ],
   });
-  return { id: randomUUID(), name: path.basename(directory), directory, environments: [environment("dev", "https://dev.qa.example.test/app"), environment("next", NEXT_URL)] };
+  return {
+    id: randomUUID(),
+    name: path.basename(directory),
+    directory,
+    environments: [
+      { ...environment("dev", "https://dev.qa.example.test/app"), workItemStates: ["Resolved"] },
+      { ...environment("next", NEXT_URL), workItemStates: ["Next Merged"] },
+    ],
+  };
 }
 
 describe("guessing the environment from a prompt", () => {
@@ -35,9 +43,19 @@ describe("guessing the environment from a prompt", () => {
     expect(inferEnvironment(projects, `${dir}/e2e`, "Smoke test next.qa.example.test please", "darwin")).toBe("next");
   });
 
-  it("recognises an environment named as a word, in Turkish suffix forms too", () => {
+  it("recognises an environment named as an environment: beside an environment word, with a suffix, or quoted", () => {
     expect(inferEnvironment(projects, dir, "Ödeme testlerini next ortamında koş", "darwin")).toBe("next");
     expect(inferEnvironment(projects, dir, "DEV'de login akışını dene", "darwin")).toBe("dev");
+    expect(inferEnvironment(projects, dir, "Run the smoke suite in the next environment", "darwin")).toBe("next");
+    expect(inferEnvironment(projects, dir, "Target environment: dev", "darwin")).toBe("dev");
+    expect(inferEnvironment(projects, dir, "Use env=next for this run", "darwin")).toBe("next");
+    expect(inferEnvironment(projects, dir, "Run it against `next`", "darwin")).toBe("next");
+  });
+
+  it("does not take an environment name used as an ordinary word", () => {
+    expect(inferEnvironment(projects, dir, "Do the next step and open the next page", "darwin")).toBeNull();
+    expect(inferEnvironment(projects, dir, "Open the dev tools and check the console", "darwin")).toBeNull();
+    expect(inferEnvironment(projects, dir, "Compare dev with next", "darwin")).toBeNull();
   });
 
   it("does not guess from a name inside another word, a shared value, or two environments at once", () => {
@@ -46,16 +64,30 @@ describe("guessing the environment from a prompt", () => {
     expect(inferEnvironment(projects, dir, "Check the device list", "darwin")).toBeNull();
     expect(inferEnvironment(projects, dir, "Fix the next-gen header", "darwin")).toBeNull();
     expect(inferEnvironment(projects, dir, "Log in as qa-robot@example.test", "darwin")).toBeNull();
-    expect(inferEnvironment(projects, dir, "Compare dev with next", "darwin")).toBeNull();
     expect(inferEnvironment(projects, dir, `Compare ${NEXT_URL} with https://dev.qa.example.test/app`, "darwin")).toBeNull();
   });
 
+  it("takes the environment from a work item state written as a state, in English or Turkish", () => {
+    expect(inferEnvironment(projects, dir, "Test #31732. State: Next Merged. Check the login page.", "darwin")).toBe("next");
+    expect(inferEnvironment(projects, dir, "İş maddesinin durumu Resolved, ödeme akışını test et", "darwin")).toBe("dev");
+    expect(inferEnvironment(projects, dir, 'Work item status "next merged"', "darwin")).toBe("next");
+  });
+
+  it("does not take a state word that is not written as a state", () => {
+    expect(inferEnvironment(projects, dir, "The bug was resolved last week; verify the fix", "darwin")).toBeNull();
+    expect(inferEnvironment(projects, dir, "State: Closed", "darwin")).toBeNull();
+  });
+
+  it("lets a state decide over a name that points elsewhere", () => {
+    expect(inferEnvironment(projects, dir, "State: Next Merged (it was on the dev environment before)", "darwin")).toBe("next");
+  });
+
   it("lets a value decide over a name that points elsewhere", () => {
-    expect(inferEnvironment(projects, dir, `Like on dev, but run it on ${NEXT_URL}`, "darwin")).toBe("next");
+    expect(inferEnvironment(projects, dir, `Like in the dev environment, but run it on ${NEXT_URL}`, "darwin")).toBe("next");
   });
 
   it("guesses nothing outside a project or for an empty prompt", () => {
-    expect(inferEnvironment(projects, "/work/other", "run on next", "darwin")).toBeNull();
+    expect(inferEnvironment(projects, "/work/other", "run it in the next environment", "darwin")).toBeNull();
     expect(inferEnvironment(projects, dir, "  ", "darwin")).toBeNull();
   });
 });
@@ -105,7 +137,7 @@ describe("prompts of claude -p runs", () => {
     const { h, send } = observed();
     await send("SessionStart");
     h.manager.update(sessionId, { environment: null }, ACTOR);
-    await send("UserPromptSubmit", { prompt: "now on next" });
+    await send("UserPromptSubmit", { prompt: "now in the next environment" });
     expect(h.manager.get(sessionId)).toMatchObject({ environment: null, environmentSource: "owner" });
   });
 
@@ -129,7 +161,7 @@ describe("prompts of claude -p runs", () => {
   it("replaces a guess with a HUB_ENV that arrives on a later hook", async () => {
     const { h, send } = observed();
     await send("SessionStart");
-    await send("UserPromptSubmit", { prompt: "now on next" });
+    await send("UserPromptSubmit", { prompt: "now in the next environment" });
     expect(h.manager.get(sessionId).environmentSource).toBe("inferred");
     await send("Stop", { last_assistant_message: "done" }, "dev");
     expect(h.manager.get(sessionId)).toMatchObject({ environment: "dev", environmentSource: "declared" });

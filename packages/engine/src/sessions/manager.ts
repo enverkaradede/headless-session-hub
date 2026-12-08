@@ -13,6 +13,8 @@ import type {
   query as sdkQuery,
 } from "@anthropic-ai/claude-agent-sdk";
 import {
+  type AttachmentInput,
+  type AttachmentRef,
   type AuthState,
   type ClaudeProfile,
   type EngineSettings,
@@ -24,10 +26,13 @@ import {
   type SessionSummary,
   type StartSessionParams,
   type TimelineEvent,
+  type UserMessageData,
   type WaitPolicy,
   ATTENTION_STATUSES,
+  MAX_ATTACHMENT_TOTAL_BYTES,
   StartSessionParams as StartSessionSchema,
 } from "@hub/protocol";
+import type { AttachmentStore, UserContentBlock } from "../attachments.ts";
 import type { Clock } from "../clock.ts";
 import type { LaunchConfig, SessionRow, Store, StoredRequest } from "../db.ts";
 import { resolveEnvironment, sameEnvironmentName, sessionEnvironment, type EnvironmentRename } from "../environments.ts";
@@ -42,6 +47,15 @@ import { translate, truncateText, type ResultInfo, type Translation } from "./tr
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
+/** Leads the files that follow a message which answered an open card. */
+const ATTACHMENTS_AFTER_ANSWER = "Attached to my answer above:";
+/** The answer an open card gets from a message that is only files. */
+const FILES_ONLY_ANSWER = "See the files I attached next.";
+
+/** A session's queue as messages: texts with their attachments (rows from before attachments have none). */
+function queuedOf(row: SessionRow): OutgoingMessage[] {
+  return row.queuedMessages.map((text, index) => ({ text, attachments: row.queuedAttachments[index] ?? [] }));
+}
 /** Never deleted by retention: someone is working on them or waiting for the owner. */
 const RETAINED_STATUSES: readonly SessionStatus[] = ["starting", "running", ...ATTENTION_STATUSES];
 /** Upper bound for one wait inside a hook; matches the longest configurable wait policy (7 days). */
@@ -80,6 +94,13 @@ export interface ManagerDeps {
   claude: ClaudeHost;
   lifecycle: LifecycleSink;
   settings: () => EngineSettings;
+  attachments: AttachmentStore;
+}
+
+/** A message on its way to Claude: its text and the stored files it carries. */
+interface OutgoingMessage {
+  text: string;
+  attachments: AttachmentRef[];
 }
 
 type Outcome =
@@ -154,7 +175,7 @@ export class SessionManager {
   // ── queries ────────────────────────────────────────────────────────────────
 
   summary(row: SessionRow, openCounts?: Map<string, number>): SessionSummary {
-    const { launch: _launch, ...rest } = row;
+    const { launch: _launch, queuedAttachments: _queuedAttachments, ...rest } = row;
     const openRequests = openCounts?.get(row.id) ?? this.deps.store.requestsForSession(row.id).filter((r) => r.state === "open").length;
     return { ...rest, openRequests, live: this.live.has(row.id) };
   }
@@ -231,15 +252,18 @@ export class SessionManager {
       lastMessagePreview: null,
       awaitingReply: false,
       queuedMessages: [],
+      queuedAttachments: [],
       environment: environment?.name ?? null,
       environmentSource: environment ? "declared" : null,
       launch,
     };
     await this.preflight(profile, actor, row.id);
+    // Checked and stored before the session exists: a bad file refuses the start instead of leaving a session behind.
+    const attachments = await this.deps.attachments.save(row.id, params.attachments ?? []);
     this.deps.store.insertSession(row);
-    this.audit(actor, "session.start", row.id, null, `cwd=${cwd} profile=${profile.id}${environment ? ` environment=${environment.name}` : ""}`);
-    this.appendTimeline(row.id, "user_message", params.prompt);
-    this.launch(row, profile, { kind: "new", prompt: params.prompt });
+    this.audit(actor, "session.start", row.id, null, `cwd=${cwd} profile=${profile.id}${environment ? ` environment=${environment.name}` : ""}${attachments.length ? ` attachments=${attachments.length}` : ""}`);
+    this.appendUserMessage(row.id, { text: params.prompt, attachments });
+    this.launch(row, profile, { kind: "new", prompt: await this.promptOf(row.id, { text: params.prompt, attachments }) });
     const summary = this.get(row.id);
     this.deps.lifecycle.lifecycle("session.started", summary, null);
     return summary;
@@ -253,28 +277,68 @@ export class SessionManager {
    * - hub process closing: queued and sent once it has closed;
    * - otherwise: resumes the session with it (plus anything queued before).
    */
-  async message(sessionId: string, text: string, actor: Actor): Promise<SessionSummary> {
-    const row = this.requireRow(sessionId);
-    this.audit(actor, "session.message", sessionId, null, `chars=${text.length}`);
+  async message(sessionId: string, text: string, actor: Actor, files: readonly AttachmentInput[] = []): Promise<SessionSummary> {
+    this.requireRow(sessionId);
+    const attachments = await this.deps.attachments.save(sessionId, files);
+    const message: OutgoingMessage = { text, attachments };
+    // A card takes text only: a message of files alone answers it by pointing at them.
+    const cardAnswer = text.trim() !== "" ? text : FILES_ONLY_ANSWER;
+    this.audit(actor, "session.message", sessionId, null, `chars=${text.length}${attachments.length ? ` attachments=${attachments.length}` : ""}`);
     const live = this.live.get(sessionId);
     if (live && !live.input.isClosed && !live.stopping) {
-      live.idleTimer?.cancel();
-      live.idleTimer = null;
-      live.lastAssistantText = null;
-      this.appendTimeline(sessionId, "user_message", text);
-      if (!this.supersedeOpenRequests(sessionId, text, actor)) live.input.pushText(text);
-      this.patch(sessionId, { status: "running", endReason: null, errorMessage: null, awaitingReply: false });
-      return this.get(sessionId);
-    }
-    if (live) return this.enqueue(row, text);
-    if (row.origin === "hook" && !this.externalRunSettled(row)) {
-      if (this.supersedeOpenRequests(sessionId, text, actor)) {
-        this.appendTimeline(sessionId, "user_message", text);
+      // Files are read before anything changes; the process may close meanwhile, and then the message queues.
+      const prompt = await this.promptOf(sessionId, message);
+      const followUp = attachments.length > 0 ? await this.deps.attachments.content(sessionId, ATTACHMENTS_AFTER_ANSWER, attachments) : null;
+      if (this.live.get(sessionId) === live && !live.input.isClosed && !live.stopping) {
+        live.idleTimer?.cancel();
+        live.idleTimer = null;
+        live.lastAssistantText = null;
+        this.appendUserMessage(sessionId, message);
+        // The text answers an open card and the files follow as the next message; with no card, all goes at once.
+        const answered = this.supersedeOpenRequests(sessionId, cardAnswer, actor);
+        if (!answered) this.pushPrompt(live, prompt);
+        else if (followUp) live.input.pushContent(followUp);
+        this.patch(sessionId, { status: "running", endReason: null, errorMessage: null, awaitingReply: false });
         return this.get(sessionId);
       }
-      return this.enqueue(row, text);
     }
-    return this.resumeWith(row, [...row.queuedMessages, text], actor);
+    // Read again after the awaits above: another message may have changed the queue meanwhile.
+    const row = this.requireRow(sessionId);
+    if (this.live.has(sessionId)) return this.enqueue(sessionId, message);
+    if (row.origin === "hook" && !this.externalRunSettled(row)) {
+      // An external claude -p process takes a permission answer but never a file: the text answers the card and
+      // the files wait in the queue for the resume.
+      if (this.supersedeOpenRequests(sessionId, cardAnswer, actor)) {
+        this.appendUserMessage(sessionId, { text, attachments: [] });
+        return attachments.length > 0 ? this.enqueue(sessionId, { text: "", attachments }) : this.get(sessionId);
+      }
+      return this.enqueue(sessionId, message);
+    }
+    return this.resumeWith(row, [...queuedOf(row), message], actor);
+  }
+
+  /** What a launch or a live process is given: plain text, or content blocks when files come along. */
+  private async promptOf(sessionId: string, message: OutgoingMessage): Promise<string | UserContentBlock[]> {
+    return message.attachments.length === 0 ? message.text : this.deps.attachments.content(sessionId, message.text, message.attachments);
+  }
+
+  private pushPrompt(live: LiveSession, prompt: string | UserContentBlock[]): void {
+    if (typeof prompt === "string") live.input.pushText(prompt);
+    else live.input.pushContent(prompt);
+  }
+
+  private appendUserMessage(sessionId: string, message: OutgoingMessage): void {
+    const data: UserMessageData | undefined = message.attachments.length > 0 ? { attachments: message.attachments } : undefined;
+    this.appendTimeline(sessionId, "user_message", message.text, data ? { data } : {});
+  }
+
+  /** The bytes of an attachment some message of the session carried (sent, or still queued). */
+  async attachment(sessionId: string, attachmentId: string): Promise<AttachmentRef & { data: string }> {
+    const row = this.requireRow(sessionId);
+    const ref = this.deps.store.attachmentRef(sessionId, attachmentId) ?? row.queuedAttachments.flat().find((candidate) => candidate.id === attachmentId);
+    if (!ref) throw new EngineError("NOT_FOUND", "Attachment not found");
+    const bytes = await this.deps.attachments.read(sessionId, ref);
+    return { ...ref, data: bytes.toString("base64") };
   }
 
   /**
@@ -296,7 +360,7 @@ export class SessionManager {
     if (this.live.has(sessionId)) throw new EngineError("CONFLICT", "The session is closing; its queue is sent as soon as it has closed");
     this.audit(actor, "session.queue_send_now", sessionId, null, `count=${row.queuedMessages.length}`);
     this.forgetExternalTurn(sessionId);
-    return this.resumeWith(row, row.queuedMessages, actor);
+    return this.resumeWith(row, queuedOf(row), actor);
   }
 
   /** True while the hub itself runs this session's Claude process (hooks from an older external process are stale). */
@@ -309,22 +373,38 @@ export class SessionManager {
     const row = this.requireRow(sessionId);
     if (row.queuedMessages.length > 0) {
       this.audit(actor, "session.queue_clear", sessionId, null, `count=${row.queuedMessages.length}`);
-      this.patch(sessionId, { queuedMessages: [] });
+      this.patch(sessionId, { queuedMessages: [], queuedAttachments: [] });
     }
     return this.get(sessionId);
   }
 
-  private enqueue(row: SessionRow, text: string): SessionSummary {
+  /**
+   * Adds a message to the queue, read fresh so a concurrent send is never overwritten. The queue's files are
+   * sent together on resume, so together they stay within one message's attachment limit.
+   */
+  private enqueue(sessionId: string, message: OutgoingMessage): SessionSummary {
+    const row = this.requireRow(sessionId);
     if (row.queuedMessages.length >= MAX_QUEUED_MESSAGES) {
       throw new EngineError("CONFLICT", `At most ${MAX_QUEUED_MESSAGES} messages can wait in the queue.`);
     }
-    this.patch(row.id, { queuedMessages: [...row.queuedMessages, text] });
+    const queued = queuedOf(row);
+    const queuedBytes = [...queued.flatMap((item) => item.attachments), ...message.attachments].reduce((sum, ref) => sum + ref.size, 0);
+    if (queuedBytes > MAX_ATTACHMENT_TOTAL_BYTES) {
+      throw new EngineError("CONFLICT", `Queued attachments are sent together and are limited to ${MAX_ATTACHMENT_TOTAL_BYTES / 1024 / 1024} MB; send this once the queue has gone.`);
+    }
+    this.patch(row.id, { queuedMessages: [...queued.map((item) => item.text), message.text], queuedAttachments: [...queued.map((item) => item.attachments), message.attachments] });
     return this.get(row.id);
   }
 
-  private async resumeWith(row: SessionRow, messages: readonly string[], actor: Actor): Promise<SessionSummary> {
+  private async resumeWith(row: SessionRow, messages: readonly OutgoingMessage[], actor: Actor): Promise<SessionSummary> {
     const sessionId = row.id;
-    const text = messages.join("\n\n");
+    const combined: OutgoingMessage = {
+      text: messages
+        .map((message) => message.text)
+        .filter((text) => text.trim() !== "")
+        .join("\n\n"),
+      attachments: messages.flatMap((message) => message.attachments),
+    };
     // A new prompt supersedes anything deferred: Claude answers the prompt and skips the parked call.
     for (const request of this.deps.store.requestsForSession(sessionId)) {
       if (request.state === "deferred" || request.state === "open") this.cancelRequest(request, actor.id);
@@ -335,9 +415,10 @@ export class SessionManager {
       await assertAllowedDirectory(row.cwd, this.deps.settings().allowedDirectories);
     }
     await this.preflight(profile, actor, sessionId);
-    for (const message of messages) this.appendTimeline(sessionId, "user_message", message);
-    this.patch(sessionId, { status: "starting", endReason: null, errorMessage: null, usageLimit: null, awaitingReply: false, queuedMessages: [] });
-    this.launch(row, profile, { kind: "resume", prompt: text });
+    const prompt = await this.promptOf(sessionId, combined);
+    for (const message of messages) this.appendUserMessage(sessionId, message);
+    this.patch(sessionId, { status: "starting", endReason: null, errorMessage: null, usageLimit: null, awaitingReply: false, queuedMessages: [], queuedAttachments: [] });
+    this.launch(row, profile, { kind: "resume", prompt });
     return this.get(sessionId);
   }
 
@@ -350,7 +431,7 @@ export class SessionManager {
       return;
     }
     try {
-      await this.resumeWith(row, row.queuedMessages, QUEUE_ACTOR);
+      await this.resumeWith(row, queuedOf(row), QUEUE_ACTOR);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       log.warn("queued messages could not be sent", { sessionId, err });
@@ -384,7 +465,7 @@ export class SessionManager {
       if (request.state === "open" || request.state === "deferred") this.cancelRequest(request, actor.id);
     }
     const live = this.live.get(sessionId);
-    this.patch(sessionId, { status: "done", endReason: "stopped_by_user", queuedMessages: [] });
+    this.patch(sessionId, { status: "done", endReason: "stopped_by_user", queuedMessages: [], queuedAttachments: [] });
     if (live) {
       live.stopping = true;
       live.idleTimer?.cancel();
@@ -429,6 +510,7 @@ export class SessionManager {
       if (request.state === "open" || request.state === "deferred") this.cancelRequest(request, actor.id);
     }
     this.deps.store.deleteSession(sessionId);
+    this.removeAttachments(sessionId);
     this.audit(actor, "session.delete", null, null, `id=${sessionId} name=${row.name} cwd=${row.cwd}`);
     this.deps.bus.emit({ type: "session.removed", sessionId });
     return { sessionId };
@@ -462,10 +544,16 @@ export class SessionManager {
     const expired = this.expiredSessions(days);
     for (const row of expired) {
       this.deps.store.deleteSession(row.id);
+      this.removeAttachments(row.id);
       this.deps.bus.emit({ type: "session.removed", sessionId: row.id });
     }
     if (expired.length > 0) this.audit(actor, "session.expire", null, null, `days=${days} sessions=${expired.length}`);
     return expired.length;
+  }
+
+  /** Files go with their session; a failure only leaves files behind, so it is logged, not raised. */
+  private removeAttachments(sessionId: string): void {
+    this.deps.attachments.removeSession(sessionId).catch((err: unknown) => log.warn("removing attachments failed", { sessionId, err }));
   }
 
   /** Moves the sessions of renamed project environments along, so the old name does not linger as a tab. */
@@ -642,7 +730,7 @@ export class SessionManager {
     }
   }
 
-  private launch(row: SessionRow, profile: ClaudeProfile, mode: { kind: "new" | "resume"; prompt: string | null }): void {
+  private launch(row: SessionRow, profile: ClaudeProfile, mode: { kind: "new" | "resume"; prompt: string | UserContentBlock[] | null }): void {
     const live: LiveSession = {
       input: new InputQueue(),
       abort: new AbortController(),
@@ -657,7 +745,7 @@ export class SessionManager {
       lastAssistantText: null,
     };
     this.live.set(row.id, live);
-    if (mode.prompt !== null) live.input.pushText(mode.prompt);
+    if (mode.prompt !== null) this.pushPrompt(live, mode.prompt);
     void this.run(row, profile, live, mode.kind);
   }
 

@@ -140,6 +140,7 @@ export class CompatLayer {
       lastMessagePreview: null,
       awaitingReply: false,
       queuedMessages: [],
+      queuedAttachments: [],
       environment: requested ? resolveEnvironment(this.settings().projects, cwd, requested).name : null,
       environmentSource: requested ? "declared" : null,
       launch: { permissionMode: base.permission_mode ?? "default" },

@@ -5,6 +5,7 @@ import path from "node:path";
 import type { HookCallback, Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { DEFAULT_SETTINGS, type AuthState, type EngineSettings, type SessionSummary, type WebhookEvent } from "@hub/protocol";
 import type { Clock } from "../src/clock.ts";
+import { AttachmentStore } from "../src/attachments.ts";
 import { Store } from "../src/db.ts";
 import { EventBus } from "../src/events.ts";
 import { SessionManager, type ClaudeHost, type QueryFn } from "../src/sessions/manager.ts";
@@ -114,6 +115,7 @@ export function makeHarness(scripts: Script[], options: { auth?: AuthState; sett
     claude,
     lifecycle: { lifecycle: (event, session) => void lifecycle.push({ event, session }) },
     settings: () => settings,
+    attachments: new AttachmentStore(path.join(workDir, ".hub-attachments")),
   });
   return {
     workDir,

@@ -16,6 +16,9 @@ import { PermissionCard, QuestionCard } from "./RequestCards";
 import { SubagentDockSpacer, SubagentMorphEpoch, SubagentPane, subagentSlotOnScreen } from "./SubagentPane";
 import { buildSubagentIndex } from "./subagents";
 import { Timeline } from "./Timeline";
+import { AttachButton, AttachmentTray, DropOverlay, useAttachmentDraft, useAttachmentsSupported, useFileDrop, usePasteAttachments, type AttachmentDraft } from "./AttachmentDraft";
+import { AttachmentDevice } from "./MessageAttachments";
+import { toInput } from "../lib/attachments";
 import { headerReserve, sessionGutter, subagentLayout } from "../lib/layout";
 import { useElementWidth } from "../ui/useElementWidth";
 
@@ -37,6 +40,13 @@ export function SessionView({ device, sessionId }: { device: string; sessionId: 
   const allRequests = useHub((state) => state.devices[device]?.requests[sessionId] ?? EMPTY_REQUESTS);
   const deviceName = useHub((state) => (device === LOCAL ? null : (state.devices[device]?.name ?? null)));
   const canOperate = useCanOperate(device);
+  // Files dropped anywhere on the conversation join the message being written below.
+  const draft = useAttachmentDraft();
+  const supported = useAttachmentsSupported(device);
+  const attachable = canOperate && supported;
+  const drop = useFileDrop((files) => void draft.add(files), attachable);
+  const clearDraft = draft.clear;
+  useEffect(() => clearDraft(), [device, sessionId, clearDraft]);
   const { push } = useToasts();
   const scroller = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -121,10 +131,12 @@ export function SessionView({ device, sessionId }: { device: string; sessionId: 
 
   return (
     <SubagentMorphEpoch.Provider value={morphEpoch}>
+      <AttachmentDevice.Provider value={device}>
       <div className="flex h-full flex-col" style={columnStyle}>
         <SessionHeader session={session} device={device} deviceName={deviceName} canOperate={canOperate} reserved={headerReserve(areaWidth, reserved)} />
         {/* Wide screens: an opened subagent docks on the right and the chat makes room; narrow ones overlay the timeline. */}
-        <div ref={area} className="relative flex min-h-0 flex-1">
+        <div ref={area} className="relative flex min-h-0 flex-1" {...drop.bind}>
+          <DropOverlay visible={drop.dragging} />
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="relative min-h-0 flex-1">
               {dockWidth === null && pane}
@@ -163,12 +175,13 @@ export function SessionView({ device, sessionId }: { device: string; sessionId: 
                 </div>
               </div>
             </div>
-            <Composer session={session} device={device} deviceName={deviceName} canOperate={canOperate} />
+            <Composer session={session} device={device} deviceName={deviceName} canOperate={canOperate} draft={draft} attachable={attachable} />
           </div>
           <SubagentDockSpacer width={reserved} />
           {dockWidth !== null && pane}
         </div>
       </div>
+      </AttachmentDevice.Provider>
     </SubagentMorphEpoch.Provider>
   );
 }
@@ -422,7 +435,15 @@ const PLACEHOLDER: Record<SendMode, string> = {
   resume: "Mesaj yaz; oturum geçmişiyle birlikte kaldığı yerden devam eder…",
 };
 
-function Composer({ session, device, deviceName, canOperate }: { session: SessionSummary; device: string; deviceName: string | null; canOperate: boolean }) {
+function Composer({ session, device, deviceName, canOperate, draft, attachable }: {
+  session: SessionSummary;
+  device: string;
+  deviceName: string | null;
+  canOperate: boolean;
+  draft: AttachmentDraft;
+  /** The device's engine keeps attachments and this device may write to the session. */
+  attachable: boolean;
+}) {
   const { push } = useToasts();
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -433,6 +454,7 @@ function Composer({ session, device, deviceName, canOperate }: { session: Sessio
     [canOperate, device, deviceName, session.profileId, session.cwd],
   );
   const palette = useCommandPalette({ text, setText, field, sources });
+  const onPaste = usePasteAttachments(draft, attachable);
   const mode = sendMode(session);
   const placeholder = !canOperate ? "Bu cihazda salt okunur yetkin var." : session.awaitingReply && mode !== "queue" ? "Cevabını yaz…" : PLACEHOLDER[mode];
   const button =
@@ -444,11 +466,13 @@ function Composer({ session, device, deviceName, canOperate }: { session: Sessio
 
   const send = async () => {
     const trimmed = text.trim();
-    if (!trimmed || sending || !canOperate) return;
+    const files = draft.items;
+    if ((!trimmed && files.length === 0) || sending || !canOperate) return;
     setSending(true);
     try {
-      const updated = await rpc(device, "sessions.message", { sessionId: session.id, text: trimmed });
+      const updated = await rpc(device, "sessions.message", { sessionId: session.id, text: trimmed, ...(files.length > 0 ? { attachments: files.map(toInput) } : {}) });
       setText("");
+      draft.removeSent(files.map((file) => file.key));
       if (updated.queuedMessages.length > session.queuedMessages.length) push("info", "Mesaj sıraya alındı; oturum müsait olunca gönderilecek");
       void hub.loadSession(device, session.id);
     } catch (err) {
@@ -470,9 +494,18 @@ function Composer({ session, device, deviceName, canOperate }: { session: Sessio
     <div className="border-t border-white/[0.05] bg-harbor-900/40 backdrop-blur-xl">
       <QueuedMessages session={session} device={device} canOperate={canOperate} />
       <div className="session-column flex items-end gap-3 py-4">
+        {canOperate && (
+          <AttachButton
+            onFiles={(files) => void draft.add(files)}
+            disabled={!attachable}
+            title={attachable ? "Dosya ekle: ekran görüntüsü, PDF ya da metin. Yapıştırabilir ya da sürükleyip bırakabilirsin." : "Bu cihazdaki Session Hub ek desteklemiyor; güncellenmesi gerekiyor."}
+          />
+        )}
         <div className="relative flex-1">
+          <AttachmentTray items={draft.items} onRemove={draft.remove} />
           <TextArea
             ref={field}
+            onPaste={onPaste}
             rows={Math.min(8, Math.max(1, text.split("\n").length))}
             value={text}
             disabled={!canOperate}
@@ -487,7 +520,7 @@ function Composer({ session, device, deviceName, canOperate }: { session: Sessio
           />
           <CommandPalette controller={palette} placement="above" showProfile={false} />
         </div>
-        <Button variant="primary" size="lg" icon={button.icon} loading={sending} disabled={!canOperate || !text.trim()} onClick={() => void send()} className="h-[42px]">
+        <Button variant="primary" size="lg" icon={button.icon} loading={sending} disabled={!canOperate || (!text.trim() && draft.items.length === 0)} onClick={() => void send()} className="h-[42px]">
           {button.label}
         </Button>
       </div>

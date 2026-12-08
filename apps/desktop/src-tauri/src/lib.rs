@@ -3,6 +3,7 @@
 mod commands;
 mod engine;
 mod notify;
+mod pasted_file;
 mod peers;
 mod tray;
 
@@ -113,6 +114,7 @@ pub fn run() {
             commands::peers_set_access,
             commands::peers_remove,
             commands::peers_diagnostics,
+            commands::read_pasted_file,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| {

@@ -12,6 +12,8 @@ import { LOCAL, rpc } from "../lib/ipc";
 import { ModelPicker } from "../ui/ModelPicker";
 import { hub, useHub } from "../lib/store";
 import { EnvironmentDot } from "../ui/EnvironmentChip";
+import { toInput } from "../lib/attachments";
+import { AttachButton, AttachmentTray, DropOverlay, useAttachmentDraft, useAttachmentsSupported, useFileDrop, usePasteAttachments } from "./AttachmentDraft";
 import { Button, Card, Input, Row, SectionHeader, Segmented, Select, TextArea } from "../ui/kit";
 import { useToasts } from "../ui/toasts";
 import { useElementWidth } from "../ui/useElementWidth";
@@ -62,6 +64,13 @@ export function NewSession() {
   const [profileId, setProfileId] = useState("");
   const [cwd, setCwd] = useState("");
   const [prompt, setPrompt] = useState("");
+  const draft = useAttachmentDraft();
+  const attachable = useAttachmentsSupported(device);
+  const drop = useFileDrop((files) => void draft.add(files), attachable);
+  const onPaste = usePasteAttachments(draft, attachable);
+  // Files belong to the device they were picked for: another device may not keep them.
+  const clearDraft = draft.clear;
+  useEffect(() => clearDraft(), [device, clearDraft]);
   const [name, setName] = useState("");
   const [labels, setLabels] = useState("");
   const [permissionMode, setPermissionMode] = useState<PermissionMode>("default");
@@ -83,7 +92,7 @@ export function NewSession() {
   const promptField = useRef<HTMLTextAreaElement>(null);
 
   // Unsaved input asks before any navigation discards it (Esc, sidebar, settings).
-  const dirty = [prompt, name, labels, systemPrompt, allowedTools, disallowedTools].some((value) => value.trim() !== "");
+  const dirty = [prompt, name, labels, systemPrompt, allowedTools, disallowedTools].some((value) => value.trim() !== "") || draft.items.length > 0;
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   useEffect(() => hub.setLeaveGuard(() => dirtyRef.current), []);
@@ -202,6 +211,7 @@ export function NewSession() {
         ...(allowedTools.trim() ? { allowedTools: splitList(allowedTools) } : {}),
         ...(disallowedTools.trim() ? { disallowedTools: splitList(disallowedTools) } : {}),
         ...(environment ? { environment } : {}),
+        ...(attachable && draft.items.length > 0 ? { attachments: draft.items.map(toInput) } : {}),
       });
       hub.clearLeaveGuard();
       hub.setView({ kind: "session", device, sessionId: session.id });
@@ -223,10 +233,13 @@ export function NewSession() {
         <div className="flex items-start gap-6">
           <div className="min-w-0 flex-1 space-y-4">
             <Card>
-              <div className="space-y-4">
+              <div className="relative space-y-4" {...drop.bind}>
+                <DropOverlay visible={drop.dragging} label="Bırak, ilk mesaja eklensin" />
                 <div className="relative">
+                  <AttachmentTray items={draft.items} onRemove={draft.remove} />
                   <TextArea
                     ref={promptField}
+                    onPaste={onPaste}
                     autoFocus
                     rows={6}
                     value={prompt}
@@ -245,6 +258,11 @@ export function NewSession() {
                   <CommandPalette controller={palette} placement="below" showProfile={showProfiles} footnote="Skill seçince oturum o cihazda başlar" />
                 </div>
                 <div className="flex gap-2">
+                  <AttachButton
+                    onFiles={(files) => void draft.add(files)}
+                    disabled={!attachable}
+                    title={attachable ? "İlk mesaja dosya ekle: ekran görüntüsü, PDF ya da metin. Yapıştırabilir ya da sürükleyip bırakabilirsin." : "Bu cihazdaki Session Hub ek desteklemiyor; güncellenmesi gerekiyor."}
+                  />
                   <Input value={cwd} onChange={(event) => setCwd(event.target.value)} placeholder="Çalışma dizini" mono className="flex-1" />
                   {device === LOCAL && (
                     <Button icon={FolderOpen} onClick={() => void browse()} className="h-9">

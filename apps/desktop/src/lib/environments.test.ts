@@ -1,6 +1,6 @@
 import type { Project, SessionSummary } from "@hub/protocol";
 import { describe, expect, it } from "vitest";
-import { ALL_ENVIRONMENTS, NO_ENVIRONMENT, claudeInstructions, draftProblem, environmentTabs, hubctlInvocation, environmentTone, matchesEnvironment, projectForCwd, runCommand } from "./environments";
+import { ALL_ENVIRONMENTS, NO_ENVIRONMENT, claudeInstructions, draftProblem, environmentTabs, hubctlInvocation, environmentTone, matchesEnvironment, parseWorkItemStates, projectForCwd, runCommand } from "./environments";
 
 const session = (environment: string | null) => ({ environment }) as SessionSummary;
 const project = (directory: string): Project => ({ id: directory, name: directory, directory, environments: [] });
@@ -51,6 +51,27 @@ describe("project lookup in the form", () => {
   it("quotes a path for bash even with a quote in it, and with forward slashes for Git Bash on Windows", () => {
     expect(hubctlInvocation("/Users/o'neil/hubctl", "bash")).toBe(`'/Users/o'\\''neil/hubctl'`);
     expect(hubctlInvocation("C:\\Program Files\\Session Hub\\hubctl.exe", "bash")).toBe(`'C:/Program Files/Session Hub/hubctl.exe'`);
+  });
+
+  it("teaches Claude which work item state goes to which environment", () => {
+    const shop: Project = {
+      id: "p",
+      name: "shop",
+      directory: "/work/shop",
+      environments: [
+        { id: "e1", name: "dev", variables: [], workItemStates: ["Resolved"] },
+        { id: "e2", name: "next", variables: [], workItemStates: ["Next Merged"] },
+      ],
+    };
+    const text = claudeInstructions(shop, null);
+    expect(text).toContain("- Resolved → `--env dev`");
+    expect(text).toContain("- Next Merged → `--env next`");
+    expect(claudeInstructions({ ...shop, environments: shop.environments.map((environment) => ({ ...environment, workItemStates: [] })) }, null)).not.toContain("Azure DevOps");
+  });
+
+  it("reads typed states as a clean list", () => {
+    expect(parseWorkItemStates(" Next Merged, ,next merged,Resolved ")).toEqual(["Next Merged", "Resolved"]);
+    expect(parseWorkItemStates("")).toEqual([]);
   });
 
   it("teaches Claude the environments and variable names, never a value", () => {

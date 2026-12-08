@@ -2,11 +2,10 @@
 import type { SessionSummary } from "@hub/protocol";
 import { Archive, ArrowLeft, ChevronRight, History, Laptop, MessageSquareDashed, Plus, Search, Server, Settings2, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ALL_ENVIRONMENTS, ENVIRONMENT_TONE_CLASS, NO_ENVIRONMENT, environmentTabs, environmentTone, matchesEnvironment, type EnvironmentFilter } from "../lib/environments";
 import { ATTENTION, STATUS_LABEL, STATUS_TONE, baseName, timeAgo } from "../lib/format";
 import { isArchived } from "../lib/archive";
-import { isDeliberateConfirm } from "../lib/confirm";
 import { LOCAL, rpc } from "../lib/ipc";
 import { hub, useHub, type DeviceState } from "../lib/store";
 import { EnvironmentChip, EnvironmentDot } from "../ui/EnvironmentChip";
@@ -265,7 +264,7 @@ function SessionItem({ session, device, active, archived }: { session: SessionSu
         <div className="relative flex items-center gap-2">
           <StatusDot tone={STATUS_TONE[session.status]} />
           <span className={`min-w-0 flex-1 truncate text-[13.5px] ${waiting ? "font-semibold text-ink-50" : "font-medium text-ink-200"}`}>{session.name}</span>
-          <span className={`shrink-0 text-[11px] text-ink-500 tabular-nums transition-opacity ${deletable ? "group-hover:opacity-0" : ""}`}>{timeAgo(session.lastActivityAt)}</span>
+          <span className={`shrink-0 text-[11px] text-ink-500 tabular-nums transition-opacity ${deletable ? "group-hover:opacity-0 group-has-[[data-armed]]:opacity-0" : ""}`}>{timeAgo(session.lastActivityAt)}</span>
         </div>
         <div className="relative flex items-center gap-1.5 pl-4 text-[11.5px] text-ink-500">
           <span className={waiting ? "text-beacon-300" : ""}>{STATUS_LABEL[session.status]}</span>
@@ -293,7 +292,6 @@ function DeleteSessionButton({ session, device }: { session: SessionSummary; dev
   const { push } = useToasts();
   const [armed, setArmed] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const armedAt = useRef(0);
   useEffect(() => {
     if (!armed) return;
     const timer = window.setTimeout(() => setArmed(false), DELETE_CONFIRM_MS);
@@ -318,15 +316,13 @@ function DeleteSessionButton({ session, device }: { session: SessionSummary; dev
       aria-label={armed ? `${session.name} oturumunu silmeyi onayla` : `${session.name} oturumunu sil`}
       title={armed ? "Geçmişiyle birlikte silinir; geri alınamaz" : "Oturumu sil"}
       disabled={deleting}
+      // The time sits in the same spot; it stays hidden while "Sil" waits, not only while hovered.
+      data-armed={armed || undefined}
       whileTap={{ scale: 0.92 }}
       transition={{ type: "spring", stiffness: 600, damping: 34 }}
-      onClick={(event) => {
-        if (!armed) {
-          armedAt.current = performance.now();
-          setArmed(true);
-        } else if (isDeliberateConfirm({ armedAt: armedAt.current, now: performance.now(), clickCount: event.detail })) {
-          void remove();
-        }
+      onClick={() => {
+        if (!armed) setArmed(true);
+        else void remove();
       }}
       className={`absolute top-2 right-2 flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-[opacity,colors] focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-beacon-400/60 focus-visible:outline-none ${
         armed ? "bg-rose-glow/15 text-rose-glow opacity-100 ring-1 ring-rose-glow/35" : "text-ink-500 opacity-0 group-hover:opacity-100 hover:bg-white/[0.06] hover:text-ink-50"

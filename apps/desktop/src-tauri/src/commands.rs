@@ -21,6 +21,16 @@ impl From<RpcError> for CommandError {
     }
 }
 
+/// The image or PDF at a pasted path (see pasted_file), to attach it like a picked file.
+#[tauri::command]
+pub async fn read_pasted_file(path: String) -> Result<crate::pasted_file::PastedFile, CommandError> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from);
+    tauri::async_runtime::spawn_blocking(move || crate::pasted_file::read(&path, home.as_deref()))
+        .await
+        .map_err(|err| CommandError { code: "INTERNAL".into(), message: err.to_string() })?
+        .map_err(|message| CommandError { code: "BAD_REQUEST".into(), message })
+}
+
 /// Calls the engine of `device` ("local" or a paired peer's id).
 #[tauri::command]
 pub async fn engine_rpc(

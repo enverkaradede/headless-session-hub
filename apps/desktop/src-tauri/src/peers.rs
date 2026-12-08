@@ -28,7 +28,11 @@ const CONFIG_FILE: &str = "peers.json";
 const KEY_FILE: &str = "peer-identity.key";
 const PAIRING_CODE_TTL: Duration = Duration::from_secs(10 * 60);
 const PAIRING_TOKEN_BYTES: usize = 16;
-const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+/// A paired device's request: a message may carry 20 MB of attachments (MAX_ATTACHMENT_TOTAL_BYTES), about
+/// 27 MB once base64-encoded. Only connections from paired devices get this far (serve_client).
+const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+/// A pairing request comes from a device nobody has vouched for yet; it only carries a code and a name.
+const MAX_PAIRING_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const REMOTE_RPC_TIMEOUT: Duration = Duration::from_secs(130);
 /** First contact may need a relay round trip plus hole punching. */
@@ -566,7 +570,7 @@ impl Peers {
 
     async fn serve_pairing(&self, connection: Connection) {
         let Ok((mut send, mut recv)) = connection.accept_bi().await else { return };
-        let Ok(raw) = recv.read_to_end(MAX_REQUEST_BYTES).await else { return };
+        let Ok(raw) = recv.read_to_end(MAX_PAIRING_REQUEST_BYTES).await else { return };
         let host_name = self.inner.config.read().await.device_name.clone();
         let response = match serde_json::from_slice::<PairRequest>(&raw) {
             Ok(request) => self.redeem(&request, connection.remote_id()).await,

@@ -15,6 +15,7 @@ const READ_METHODS: readonly RpcMethod[] = [
   "sessions.list",
   "sessions.get",
   "sessions.timeline",
+  "sessions.attachment",
   "sessions.requests",
   "settings.get",
   "hooks.status",
@@ -99,7 +100,12 @@ export class RpcDispatcher {
     "sessions.timeline": (p) => this.ctx.manager.timeline(p.sessionId, p),
     "sessions.requests": (p) => this.ctx.manager.requests(p.sessionId),
     "sessions.start": (p, caller) => this.ctx.manager.start(p, actorFor(caller)),
-    "sessions.message": (p, caller) => this.ctx.manager.message(p.sessionId, p.text, actorFor(caller)),
+    "sessions.message": (p, caller) => this.ctx.manager.message(p.sessionId, p.text, actorFor(caller), p.attachments ?? []),
+    "sessions.attachment": (p, caller) => {
+      // A screenshot cannot be masked; in summary-only mode a device sees no content, so no files either.
+      if (caller.kind === "peer" && this.ctx.settings.get().summaryOnlyForPeers) throw new EngineError("FORBIDDEN", "Attachments are not shared in summary-only mode");
+      return this.ctx.manager.attachment(p.sessionId, p.attachmentId);
+    },
     "sessions.answer": (p, caller) => this.ctx.manager.answer(p.sessionId, p.requestId, p.answer, actorFor(caller)),
     "sessions.stop": (p, caller) => this.ctx.manager.stop(p.sessionId, actorFor(caller)),
     "sessions.update": (p, caller) => this.ctx.manager.update(p.sessionId, { name: p.name, labels: p.labels, environment: p.environment }, actorFor(caller)),
@@ -166,6 +172,13 @@ export class RpcDispatcher {
     if (method === "sessions.timeline") return (result as TimelineEvent[]).flatMap((event) => maskTimelineForPeer(event, summaryOnly) ?? []);
     if (method === "sessions.requests" && summaryOnly) {
       return maskValue((result as { inputPreview: string }[]).map((request) => ({ ...request, inputPreview: "[hidden: summary-only mode]" })));
+    }
+    // Images and PDFs go as they are: masking their base64 would corrupt them. A text file is text, masked
+    // like any other (an attached .env or log keeps its tokens on this device).
+    if (method === "sessions.attachment") {
+      const attachment = result as { name: string; mediaType: string; data: string };
+      const data = attachment.mediaType === "text/plain" ? Buffer.from(maskText(Buffer.from(attachment.data, "base64").toString("utf8")), "utf8").toString("base64") : attachment.data;
+      return { ...attachment, name: maskText(attachment.name), data };
     }
     if (method === "engine.info") {
       const info = result as EngineInfo;

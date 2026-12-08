@@ -64,6 +64,13 @@ that machine**, so the design defaults to deny.
   - literal values of secret-named environment variables
 - "Sadece özet gönder" (summary-only) mode keeps tool inputs, outputs and model text on the device.
 - Webhook secrets never leave the device, not even to full-access peers.
+- Attachments (screenshots, PDFs, text files) are stored owner-only under the data directory and deleted with
+  their session. A paired device that may read content gets text files masked like the timeline, and images
+  and PDFs as they are, since masking cannot apply to an image and would corrupt the bytes; in summary-only
+  mode it gets none. Pasted paths are read only for images
+  and PDFs up to 20 MB, and only when the pasted text is nothing but such paths.
+- Requests from paired devices may be up to 32 MB (a message's attachments); a pairing request, which comes
+  from a device not yet trusted, stays limited to 1 MB.
 - Sessions are kept until the owner sets a retention (Settings → Behaviour); then sessions inactive for
   longer are deleted with their timeline, except running ones and ones waiting for the owner. Shortening
   it asks first with the number of sessions it deletes, and each sweep is audited (`session.expire`).

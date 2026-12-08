@@ -112,6 +112,58 @@ export const SessionSummary = z.object({
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
+// ── Attachments ──────────────────────────────────────────────────────────────
+
+/** What a message may carry: screenshots and images, PDFs, and plain-text files (code, logs, notes). */
+export const IMAGE_MEDIA_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
+export const ATTACHMENT_MEDIA_TYPES = [...IMAGE_MEDIA_TYPES, "application/pdf", "text/plain"] as const;
+export const AttachmentMediaType = z.enum(ATTACHMENT_MEDIA_TYPES);
+export type AttachmentMediaType = z.infer<typeof AttachmentMediaType>;
+
+/** Per-file limits (decoded bytes): the model's own image limit, a PDF that fits a request, a readable text. */
+export const MAX_ATTACHMENT_BYTES: Record<AttachmentMediaType, number> = {
+  "image/png": 5 * 1024 * 1024,
+  "image/jpeg": 5 * 1024 * 1024,
+  "image/gif": 5 * 1024 * 1024,
+  "image/webp": 5 * 1024 * 1024,
+  "application/pdf": 20 * 1024 * 1024,
+  "text/plain": 1024 * 1024,
+};
+export const MAX_ATTACHMENTS_PER_MESSAGE = 10;
+/** All attachments of one message together; base64 of it still fits a paired device's request. */
+export const MAX_ATTACHMENT_TOTAL_BYTES = 20 * 1024 * 1024;
+const MAX_ATTACHMENT_NAME_LENGTH = 255;
+/** Base64 of the largest file allowed (4 characters per 3 bytes, rounded up). */
+const MAX_ATTACHMENT_BASE64_LENGTH = Math.ceil((20 * 1024 * 1024) / 3) * 4;
+
+/** A file as a client sends it with a message. The engine checks its bytes against the type and limits. */
+export const AttachmentInput = z.object({
+  name: z.string().trim().min(1).max(MAX_ATTACHMENT_NAME_LENGTH),
+  mediaType: AttachmentMediaType,
+  /** The file's bytes, base64. */
+  data: z.string().min(1).max(MAX_ATTACHMENT_BASE64_LENGTH),
+});
+export type AttachmentInput = z.infer<typeof AttachmentInput>;
+
+const AttachmentList = z.array(AttachmentInput).max(MAX_ATTACHMENTS_PER_MESSAGE);
+
+/** A stored attachment as the timeline lists it; its bytes come from `sessions.attachment`. */
+export const AttachmentRef = z.object({
+  id: z.string().uuid(),
+  name: z.string(),
+  mediaType: AttachmentMediaType,
+  size: z.number().int(),
+});
+export type AttachmentRef = z.infer<typeof AttachmentRef>;
+
+/** `data` of a "user_message" timeline event that carried attachments. */
+export interface UserMessageData {
+  attachments: AttachmentRef[];
+}
+
+/** Capabilities an engine announces in EngineInfo.features, so a client never sends what would be dropped. */
+export const ENGINE_FEATURES = { attachments: "attachments" } as const;
+
 // ── Timeline ─────────────────────────────────────────────────────────────────
 
 export const TimelineKind = z.enum([
@@ -288,11 +340,20 @@ export const EnvironmentVariable = z.object({
 });
 export type EnvironmentVariable = z.infer<typeof EnvironmentVariable>;
 
+/** A work item state as the tracker writes it ("Resolved", "Next Merged"). */
+export const WorkItemState = z.string().trim().min(1).max(64);
+const MAX_WORK_ITEM_STATES = 10;
+
 /** One environment of a project (dev, next…): sessions started in it get its variables. */
 export const ProjectEnvironment = z.object({
   id: z.string().uuid(),
   name: EnvironmentName,
   variables: z.array(EnvironmentVariable).max(MAX_VARIABLES_PER_ENVIRONMENT),
+  /**
+   * Work item states tested in this environment (an item "Resolved" is tested on dev, "Next Merged" on next).
+   * Taught to Claude, and read from prompts that state them. Absent before 0.5; read as `?? []`.
+   */
+  workItemStates: z.array(WorkItemState).max(MAX_WORK_ITEM_STATES).optional(),
 });
 export type ProjectEnvironment = z.infer<typeof ProjectEnvironment>;
 
@@ -387,6 +448,8 @@ export const StartSessionParams = z.object({
   waitPolicy: WaitPolicy.optional(),
   /** Environment to run in; a project environment of that name adds its variables. HUB_ENV is always set. */
   environment: EnvironmentName.optional(),
+  /** Files sent with the first prompt. Engines without the "attachments" feature drop them. */
+  attachments: AttachmentList.optional(),
 });
 export type StartSessionParams = z.input<typeof StartSessionParams>;
 
@@ -424,10 +487,15 @@ export const AnswerParams = z.object({
   answer: RequestAnswer,
 });
 
-export const MessageParams = z.object({
-  sessionId: z.string().uuid(),
-  text: z.string().min(1).max(MAX_PROMPT_LENGTH),
-});
+export const MessageParams = z
+  .object({
+    sessionId: z.string().uuid(),
+    /** May be empty when the message is only attachments (a screenshot). */
+    text: z.string().max(MAX_PROMPT_LENGTH),
+    /** Engines without the "attachments" feature drop them; clients check EngineInfo.features first. */
+    attachments: AttachmentList.optional(),
+  })
+  .refine((params) => params.text.trim() !== "" || (params.attachments?.length ?? 0) > 0, { message: "A message needs text or an attachment", path: ["text"] });
 
 export const SessionIdParams = z.object({ sessionId: z.string().uuid() });
 
@@ -496,6 +564,8 @@ export const RpcSchemas = {
   "catalog.list": CatalogParams,
   /** How many sessions a retention of `days` would delete right now (the settings page confirms with it). */
   "sessions.expiredCount": z.object({ days: z.number().int().min(1).max(3650) }),
+  /** The bytes of one attachment a message carried. Refused to paired devices in summary-only mode. */
+  "sessions.attachment": z.object({ sessionId: z.string().uuid(), attachmentId: z.string().uuid() }),
   /**
    * The variables of the environment `environment` of the project holding `cwd`, secrets included, for
    * `hubctl run --env`. Local callers only: never a paired device.
@@ -530,6 +600,8 @@ export const EngineInfo = z.object({
   claudeVersion: z.string().nullable(),
   auth: z.array(AuthState),
   apiPort: z.number().int().nullable(),
+  /** Optional capabilities (ENGINE_FEATURES); absent from engines before 0.5. */
+  features: z.array(z.string()).optional(),
 });
 export type EngineInfo = z.infer<typeof EngineInfo>;
 
@@ -582,6 +654,7 @@ export interface RpcResults {
   "sessions.sendQueued": SessionSummary;
   "catalog.list": Catalog;
   "sessions.expiredCount": { count: number };
+  "sessions.attachment": AttachmentRef & { data: string };
   "environments.resolve": ResolvedEnvironment;
   "settings.get": EngineSettings;
   "settings.update": EngineSettings;

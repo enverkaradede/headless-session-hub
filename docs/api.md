@@ -65,6 +65,22 @@ Errors use the body `{ "error": { "code", "message" } }`:
 { "kind": "permission", "decision": "allow" | "allow_session" | "deny", "message": "optional, for deny" }
 ```
 
+### Attachments
+
+The app attaches screenshots and images (PNG, JPEG, GIF, WebP, up to 5 MB each), PDFs (up to 20 MB) and
+plain-text files (logs, code, data, up to 1 MB) to a message or a new session: the paperclip, paste, or drag
+and drop. A pasted text that is only image or PDF paths (a clipboard manager's screenshot, a Finder copy) is
+read by the app and attached as those files. At most 10 files and 20 MB per message.
+
+Over RPC, `sessions.message` and `sessions.start` take `attachments: [{ name, mediaType, data }]` (base64);
+`sessions.message` may then have empty text. The engine checks each file's bytes against its type, stores it
+under `<data dir>/attachments/<session>/` (owner-only) and gives Claude images and PDFs as content blocks and
+text files inline. The timeline's `user_message` lists them in `data.attachments` (`{ id, name, mediaType,
+size }`); `sessions.attachment` returns one file's bytes. A message queued behind a running claude -p
+process keeps its files until it is sent. Deleting a session (or its retention) deletes its files. Engines
+that keep attachments list `"attachments"` in `engine.info` `features`; the app sends files only to those.
+The local HTTP API stays text-only.
+
 ### Messages
 
 Input is never locked, as in Claude Code itself. What a message does depends on the session:
@@ -156,7 +172,12 @@ CLAUDE.md section that makes Claude start its own runs this way.
 
 A run that declares no environment is placed by its prompt (the `UserPromptSubmit` hook, which also shows
 the prompt in the timeline). A value only one environment of the project has (its URL, the URL's host, an
-account) decides; failing that, the one environment named as a word ("next ortamında", "dev'de").
+account) decides; failing that, the one environment the prompt names as an environment: beside "ortam"/"environment"/"env"
+("next ortamında", "environment: next"), with a suffix ("dev'de") or quoted (`next`). A bare word never
+counts, so "the next step" names nothing. An environment may also list work item states it is tested in
+(Settings → Projects → "İş durumu", e.g. `Resolved` on dev, `Next Merged` on next): a prompt that writes
+one as a state ("State: Next Merged", "durumu Resolved") is strong evidence like a URL, and "Claude'una
+öğret" teaches Claude to pick `--env` from the state of the item it tests.
 Anything ambiguous leaves the run without an environment. The session's `environmentSource` says what
 placed it: `declared` (HUB_ENV or chosen at start), `inferred` (the prompt, shown dashed with a "~" in
 the app), or `owner` (changed by hand, never guessed over afterwards). A HUB_ENV seen on a later hook

@@ -24,7 +24,8 @@
           "x": 20,
           "y": 24
         },
-        "backgroundColor": "#041016"
+        "backgroundColor": "#041016",
+        "dragDropEnabled": false
       }
     ],
     "security": {
@@ -34,7 +35,8 @@
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' data:",
         "font-src": "'self' data:",
-        "connect-src": "ipc: http://ipc.localhost"
+        "connect-src": "ipc: http://ipc.localhost",
+        "frame-src": "blob:"
       },
       "freezePrototype": true
     }

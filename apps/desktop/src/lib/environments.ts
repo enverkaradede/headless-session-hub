@@ -173,9 +173,36 @@ export function claudeInstructions(project: Project, hubctlPath: string | null):
     variables.length > 0
       ? `hubctl files the run under that environment in Session Hub and gives it that environment's variables (${variables.map((name) => `$${name}`).join(", ")}); use them instead of hard-coded URLs or accounts.`
       : "hubctl files the run under that environment in Session Hub.",
+    ...stateRules(project),
     "If the task does not make the environment clear, ask before starting the run. Do not start a bare `claude -p` here.",
     "",
   ].join("\n");
+}
+
+/** The work item state → environment rule of a project, as lines of the CLAUDE.md section (none when unmapped). */
+function stateRules(project: Project): string[] {
+  const rules = project.environments.flatMap((environment) => (environment.workItemStates ?? []).map((state) => `- ${state} → \`--env ${environment.name}\``));
+  if (rules.length === 0) return [];
+  return [
+    "",
+    "When the run tests an Azure DevOps work item, the environment follows from the item's state:",
+    ...rules,
+    "Read the state when you start the run and pass that environment; the state may move on while the test runs, the run keeps the one it started with. Also write the state in the run's prompt (e.g. `State: Next Merged`).",
+    "",
+  ];
+}
+
+/** Common states for the usual environment names, offered with one click. */
+export const SUGGESTED_WORK_ITEM_STATES: Readonly<Record<string, string>> = { dev: "Resolved", next: "Next Merged" };
+
+/** States typed as "Resolved, Next Merged": trimmed, empty parts dropped, duplicates (any case) once. */
+export function parseWorkItemStates(raw: string): string[] {
+  const byKey = new Map<string, string>();
+  for (const part of raw.split(",")) {
+    const state = part.trim();
+    if (state !== "" && !byKey.has(state.toLowerCase())) byKey.set(state.toLowerCase(), state);
+  }
+  return [...byKey.values()];
 }
 
 const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;

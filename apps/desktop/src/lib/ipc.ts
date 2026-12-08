@@ -93,6 +93,8 @@ export const shell = {
   pairWith: (code: string) => call<HostDevice>("peers_pair_with", { code }),
   setAccess: (deviceId: string, access: PeerAccess) => call<void>("peers_set_access", { deviceId, access }),
   removeDevice: (deviceId: string) => call<void>("peers_remove", { deviceId }),
+  /** The image or PDF at a pasted path, read by the app (the web view cannot read the disk). */
+  readPastedFile: (path: string) => call<{ name: string; data: string }>("read_pasted_file", { path }),
 };
 
 /** A peer stream may also carry `{ type: "resync" }` when events were dropped. */

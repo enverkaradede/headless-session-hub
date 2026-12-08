@@ -67,15 +67,43 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** `name` as a word of its own: "next ortamında" and "next'te" name it, "nextjs" and "next-gen" do not. */
+const WORD_START = "(?<![\\p{L}\\p{N}_-])";
+const WORD_END = "(?![\\p{L}\\p{N}_-])";
+/** Words that say "environment" next to a name: ortam, ortamında, environment, env. */
+const ENVIRONMENT_WORD = `${WORD_START}(?:ortam\\p{L}*|environment|env)${WORD_END}`;
+
+/**
+ * Whether the prompt names the environment as an environment, not just uses the word. Environment names are
+ * ordinary words ("the next step", "dev tools"), so the name alone is never enough. It counts when an
+ * environment word stands beside it ("next ortamında", "environment: next", "env=next"), when it carries a
+ * Turkish suffix ("next'te", "dev'de"), or when it is quoted (`next`, "next").
+ */
 function namesEnvironment(prompt: string, name: string): boolean {
-  return new RegExp(`(?<![\\p{L}\\p{N}_-])${escapeRegExp(name)}(?![\\p{L}\\p{N}_-])`, "iu").test(prompt);
+  const word = escapeRegExp(name);
+  const patterns = [
+    `${WORD_START}${word}${WORD_END}\\s+${ENVIRONMENT_WORD}`,
+    `${ENVIRONMENT_WORD}\\s*[:=]?\\s*${word}${WORD_END}`,
+    `${WORD_START}${word}['’]\\p{L}+`,
+    `[\`"“]${word}[\`"”]`,
+  ];
+  return patterns.some((pattern) => new RegExp(pattern, "iu").test(prompt));
 }
 
 /**
- * The environment a prompt is about, for a run that did not declare one. A value only one environment of the
- * project has (its URL, its host, a test account) decides first; failing that, the one environment named as a
- * word. Anything ambiguous is no answer: the session stays unassigned rather than filed under a wrong guess.
+ * Whether the prompt states `state` as a work item's state: next to "state", "status" or "durum" ("State:
+ * Next Merged", "durumu Resolved"), never the bare word, which is ordinary English ("resolved the bug").
+ */
+function statesWorkItemState(prompt: string, state: string): boolean {
+  const label = `${WORD_START}(?:state|status|durum\\p{L}*)${WORD_END}`;
+  return new RegExp(`${label}\\s*[:=-]?\\s*["'“]?${escapeRegExp(state)}${WORD_END}`, "iu").test(prompt);
+}
+
+/**
+ * The environment a prompt is about, for a run that did not declare one. Strong evidence decides first: a
+ * value only one environment of the project has (its URL, its host, a test account), or a work item state
+ * mapped to an environment ("State: Next Merged"). Failing that, the one environment the prompt names as an
+ * environment (see namesEnvironment). Anything ambiguous is no answer: the session stays unassigned rather
+ * than filed under a wrong guess.
  */
 export function inferEnvironment(projects: readonly Project[], cwd: string, prompt: string, platform: NodeJS.Platform = process.platform): string | null {
   const project = projectForDirectory(projects, cwd, platform);
@@ -91,6 +119,9 @@ export function inferEnvironment(projects: readonly Project[], cwd: string, prom
   for (const [token, environments] of owners) {
     const [only] = environments;
     if (environments.size === 1 && only && text.includes(token)) byValue.add(only);
+  }
+  for (const environment of project.environments) {
+    if ((environment.workItemStates ?? []).some((state) => statesWorkItemState(prompt, state))) byValue.add(environment.name);
   }
   if (byValue.size > 0) return byValue.size === 1 ? ([...byValue][0] ?? null) : null;
   const named = project.environments.filter((environment) => namesEnvironment(prompt, environment.name));
@@ -165,12 +196,19 @@ export function validateProjects(projects: readonly Project[], isAbsolute: (valu
     if (directories.has(directory)) throw new EngineError("BAD_REQUEST", `Two projects use the same directory: ${project.directory}`);
     directories.add(directory);
     const names = new Set<string>();
+    const states = new Map<string, string>();
     for (const environment of project.environments) {
       if (environmentIds.has(environment.id)) throw new EngineError("BAD_REQUEST", "Environment ids must be unique");
       environmentIds.add(environment.id);
       const name = environment.name.toLowerCase();
       if (names.has(name)) throw new EngineError("BAD_REQUEST", `${project.name} has two environments named ${environment.name}`);
       names.add(name);
+      for (const state of environment.workItemStates ?? []) {
+        const key = state.toLowerCase();
+        const owner = states.get(key);
+        if (owner && owner !== environment.name) throw new EngineError("BAD_REQUEST", `${project.name}: work item state ${state} is mapped to both ${owner} and ${environment.name}`);
+        states.set(key, environment.name);
+      }
       const variables = new Set<string>();
       for (const variable of environment.variables) {
         if (variables.has(variable.name)) throw new EngineError("BAD_REQUEST", `${environment.name} sets ${variable.name} twice`);
