@@ -43,6 +43,10 @@ export function BehaviourSection({ device, settings, update }: SectionProps) {
         <Row label="Soruları kart olarak sor" hint="Claude'dan sorularını AskUserQuestion ile sormasını ister; seçenekli kart olarak gelir. claude -p oturumlarında bu araç yoktur, orada düz metin soru algılanır.">
           <Toggle label="Soruları kart olarak sor" checked={settings.askViaTool} onChange={(next) => void update({ askViaTool: next })} />
         </Row>
+        <Row label="Tur bitince bildir" hint="Bir oturumun turu bitince ya da hata verince, pencere öndeyken değilse masaüstü bildirimi gelir. Sorular ve izin istekleri bu ayardan bağımsız olarak her zaman bildirilir.">
+          {/* Engines before 0.6 do not send the setting: there it was always on. */}
+          <Toggle label="Tur bitince bildir" checked={settings.notifyOnTurnEnd ?? true} onChange={(next) => void update({ notifyOnTurnEnd: next })} />
+        </Row>
       </Card>
 
       <Card title="Cevap bekleme" icon={Clock} description="Bir oturum soru sorduğunda ya da izin istediğinde sen cevap verene kadar ne olacağı. Oturum bazında değiştirilebilir.">

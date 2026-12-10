@@ -185,6 +185,8 @@ async function main(): Promise<void> {
   const lifecycle: LifecycleSink = {
     lifecycle(event, session, lastMessage) {
       webhooks.lifecycle(event, session, lastMessage);
+      // A turn that ends on a question or a card notifies on its own; these are the plain ends.
+      if (!settings.get().notifyOnTurnEnd) return;
       if (event === "session.completed") bus.emit({ type: "notify", title: `${session.name} finished`, body: lastMessage?.slice(0, 200) ?? "Done", sessionId: session.id });
       if (event === "session.error") bus.emit({ type: "notify", title: `${session.name} failed`, body: lastMessage?.slice(0, 200) ?? "Error", sessionId: session.id });
     },

@@ -17,6 +17,7 @@ const READ_METHODS: readonly RpcMethod[] = [
   "sessions.timeline",
   "sessions.attachment",
   "sessions.requests",
+  "runs.defaults",
   "settings.get",
   "hooks.status",
   "audit.list",
@@ -31,6 +32,7 @@ const SESSION_CONTROL_METHODS: readonly RpcMethod[] = [
   "sessions.clearQueue",
   "sessions.delete",
   "sessions.sendQueued",
+  "sessions.acknowledge",
   "catalog.list",
 ];
 /** Hands out secret variable values: for runs on this machine only, never for a paired device at any level. */
@@ -121,6 +123,8 @@ export class RpcDispatcher {
       this.ctx.manager.audit(actorFor(caller), "environment.resolve", null, null, `environment=${resolved.name} defined=${resolved.defined} cwd=${p.cwd} variables=${Object.keys(resolved.variables).join(",")}`);
       return resolved;
     },
+    "sessions.acknowledge": (p, caller) => this.ctx.manager.acknowledge(p.sessionId, actorFor(caller)),
+    "runs.defaults": () => ({ permissionMode: this.ctx.settings.get().defaultPermissionMode }),
     "settings.get": (_p, caller) => (caller.kind === "local" ? this.ctx.settings.get() : this.ctx.settings.redacted()),
     "settings.update": (p, caller) => {
       const previous = this.ctx.settings.get();

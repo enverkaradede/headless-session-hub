@@ -126,6 +126,33 @@ describe("prompts of claude -p runs", () => {
     expect(h.store.timeline(sessionId, 0, 10).filter((event) => event.kind === "user_message").map((event) => event.text)).toEqual([`Run the smoke suite on ${NEXT_URL}`]);
   });
 
+  it("takes the run's working mode from the first hook that reports it, since SessionStart carries none", async () => {
+    const { h, send } = observed();
+    await send("SessionStart");
+    expect(h.manager.get(sessionId).permissionMode).toBeNull();
+    await send("UserPromptSubmit", { prompt: "run the suite", permission_mode: "auto" });
+    expect(h.manager.get(sessionId).permissionMode).toBe("auto");
+    // A resume from the app runs with it, instead of asking for every permission.
+    expect(h.store.getSession(sessionId)?.launch.permissionMode).toBe("auto");
+  });
+
+  it("keeps a working mode picked in the app over what later hooks of the run report", async () => {
+    const { h, send } = observed();
+    await send("SessionStart");
+    await send("UserPromptSubmit", { prompt: "run the suite", permission_mode: "default" });
+    await h.manager.configure(sessionId, { permissionMode: "acceptEdits" }, ACTOR);
+    await send("Stop", { last_assistant_message: "done", permission_mode: "default" });
+    expect(h.manager.get(sessionId).permissionMode).toBe("acceptEdits");
+    expect(h.store.getSession(sessionId)?.launch.permissionMode).toBe("acceptEdits");
+  });
+
+  it("ignores a working mode the app does not know", async () => {
+    const { h, send } = observed();
+    await send("SessionStart");
+    await send("UserPromptSubmit", { prompt: "run the suite", permission_mode: "someFutureMode" });
+    expect(h.manager.get(sessionId).permissionMode).toBeNull();
+  });
+
   it("never guesses over a declared HUB_ENV", async () => {
     const { h, send } = observed();
     await send("SessionStart", {}, "dev");
@@ -181,7 +208,7 @@ describe("environments.resolve, for hubctl run --env", () => {
       hubctlPath: null,
       catalog: new CatalogService({ queryFn: h.fake.queryFn, clock: h.clock, settings: () => settings.get(), executable: async () => "/usr/local/bin/claude", childEnv: () => ({}), neutralDir: h.workDir }),
     });
-    return { ...h, rpc };
+    return { ...h, rpc, settings };
   }
 
   it("gives a run on this machine the environment's variables, secrets included, and audits only their names", async () => {
@@ -203,5 +230,23 @@ describe("environments.resolve, for hubctl run --env", () => {
     const full: Caller = { kind: "peer", deviceId: "device-0123456789abcdef", deviceName: "qa-laptop", access: "full" };
     expect(callerMayInvoke(full, "environments.resolve")).toBe(false);
     await expect(h.rpc.dispatch("environments.resolve", { cwd: h.workDir, environment: "next" }, full)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+});
+
+describe("runs.defaults, for hubctl run", () => {
+  it("hands a run the working mode chosen in the app, so a skill's claude -p run does not fall back to asking", async () => {
+    const h = makeHarness([]);
+    const settings = new SettingsService(h.store);
+    const rpc = new RpcDispatcher({
+      manager: h.manager,
+      settings,
+      info: () => ({ protocolVersion: 1, engineVersion: "t", hostname: "h", platform: "darwin", claudePath: null, claudeVersion: null, auth: [], apiPort: null }),
+      refreshAuth: async () => [],
+      hubctlPath: null,
+      catalog: new CatalogService({ queryFn: h.fake.queryFn, clock: h.clock, settings: () => settings.get(), executable: async () => "/usr/local/bin/claude", childEnv: () => ({}), neutralDir: h.workDir }),
+    });
+    expect(await rpc.dispatch("runs.defaults", {}, { kind: "api" })).toEqual({ permissionMode: "auto" });
+    settings.update({ defaultPermissionMode: "acceptEdits" });
+    expect(await rpc.dispatch("runs.defaults", {}, { kind: "api" })).toEqual({ permissionMode: "acceptEdits" });
   });
 });

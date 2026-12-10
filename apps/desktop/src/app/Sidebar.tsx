@@ -1,10 +1,12 @@
 /** Left panel: brand, new-session button, environment tabs, filters and the chat-style session list across devices. */
 import type { SessionSummary } from "@hub/protocol";
-import { Archive, ArrowLeft, ChevronRight, History, Laptop, MessageSquareDashed, Plus, Search, Server, Settings2, Trash2 } from "lucide-react";
+import { Archive, ArrowLeft, Check, ChevronRight, History, Laptop, MessageSquareDashed, Plus, Search, Server, Settings2, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { ALL_ENVIRONMENTS, ENVIRONMENT_TONE_CLASS, NO_ENVIRONMENT, environmentTabs, environmentTone, matchesEnvironment, type EnvironmentFilter } from "../lib/environments";
-import { ATTENTION, STATUS_LABEL, STATUS_TONE, baseName, timeAgo } from "../lib/format";
+import { ATTENTION, baseName, timeAgo } from "../lib/format";
+import { awaitsReview, canMarkDone, runResult, sessionLabel, sessionTone, waitsForOwner } from "../lib/review";
+import { RunResultBadge } from "../ui/RunResultBadge";
 import { isArchived } from "../lib/archive";
 import { LOCAL, rpc } from "../lib/ipc";
 import { hub, useHub, type DeviceState } from "../lib/store";
@@ -15,20 +17,26 @@ import { Brand } from "./Brand";
 import { useCanOperate } from "./SessionView";
 import { UpdatePill } from "./UpdateDialog";
 import { useUpdater } from "../lib/updater";
+import { SIDEBAR_WIDTH } from "../lib/layout";
 
-type Filter = "all" | "waiting" | "active" | "finished";
+type Filter = "all" | "waiting" | "review" | "active" | "finished";
 
-const FILTERS: ReadonlyArray<{ value: Filter; label: string }> = [
-  { value: "all", label: "Hepsi" },
-  { value: "waiting", label: "Bekleyen" },
-  { value: "active", label: "Aktif" },
-  { value: "finished", label: "Biten" },
-];
+/** "İncele" carries how many turns wait to be looked at, so the owner can empty it like an inbox. */
+function filterOptions(toReview: number): ReadonlyArray<{ value: Filter; label: string }> {
+  return [
+    { value: "all", label: "Hepsi" },
+    { value: "waiting", label: "Bekleyen" },
+    { value: "review", label: toReview > 0 ? `İncele ${toReview}` : "İncele" },
+    { value: "active", label: "Aktif" },
+    { value: "finished", label: "Biten" },
+  ];
+}
 
 const ACTIVE = new Set(["starting", "running", "waiting_input", "waiting_permission", "idle"]);
 
 function matchesFilter(session: SessionSummary, filter: Filter): boolean {
-  if (filter === "waiting") return ATTENTION.has(session.status);
+  if (filter === "waiting") return waitsForOwner(session);
+  if (filter === "review") return awaitsReview(session);
   if (filter === "active") return ACTIVE.has(session.status);
   if (filter === "finished") return !ACTIVE.has(session.status) && !ATTENTION.has(session.status);
   return true;
@@ -64,10 +72,13 @@ function useNow(intervalMs: number): number {
 
 const scopedKey = (device: string, sessionId: string) => `${device}::${sessionId}`;
 
-/** Attention first, then most recent activity. */
+/** How much a session asks of the owner: a waiting question, then a turn to look at, then nothing. */
+const urgency = (session: SessionSummary) => (waitsForOwner(session) ? 2 : awaitsReview(session) ? 1 : 0);
+
+/** What needs the owner first, then most recent activity. */
 function sortSessions(a: SessionSummary, b: SessionSummary): number {
-  const attention = Number(ATTENTION.has(b.status)) - Number(ATTENTION.has(a.status));
-  return attention !== 0 ? attention : b.lastActivityAt - a.lastActivityAt;
+  const pinned = urgency(b) - urgency(a);
+  return pinned !== 0 ? pinned : b.lastActivityAt - a.lastActivityAt;
 }
 
 export function Sidebar() {
@@ -118,15 +129,20 @@ export function Sidebar() {
       .sort((a, b) => (a.device.key === LOCAL ? -1 : b.device.key === LOCAL ? 1 : a.device.name.localeCompare(b.device.name, "tr")));
   }, [devices, environment, filter, query, archived, showArchive]);
 
+  // The brand's badge counts everything that needs the owner: questions and turns to look at.
   const waitingCount = useMemo(
-    () => Object.values(devices).reduce((total, device) => total + Object.values(device.sessions).filter((session) => ATTENTION.has(session.status)).length, 0),
+    () => Object.values(devices).reduce((total, device) => total + Object.values(device.sessions).filter((session) => urgency(session) > 0).length, 0),
     [devices],
+  );
+  const reviewCount = useMemo(
+    () => scopeSessions.filter((session) => awaitsReview(session) && matchesEnvironment(session, environment)).length,
+    [scopeSessions, environment],
   );
   const multiDevice = groups.length > 1;
   const total = groups.reduce((sum, group) => sum + group.sessions.length, 0);
 
   return (
-    <aside className="relative z-10 flex w-[312px] shrink-0 flex-col border-r border-white/[0.06] bg-harbor-900/60 backdrop-blur-2xl">
+    <aside style={{ width: SIDEBAR_WIDTH }} className="relative z-10 flex shrink-0 flex-col border-r border-white/[0.06] bg-harbor-900/60 backdrop-blur-2xl">
       <div data-tauri-drag-region className="h-[54px] shrink-0" />
       <Brand waiting={waitingCount} />
       <div className="mt-5 px-4">
@@ -146,7 +162,7 @@ export function Sidebar() {
           />
         </label>
         {environments.tabs.length > 0 && <EnvironmentTabs tabs={environments.tabs} unassigned={environments.unassigned} sessions={scopeSessions} value={environment} onChange={setEnvironment} />}
-        {!showArchive && <Segmented value={filter} options={FILTERS} onChange={setFilter} size="sm" />}
+        {!showArchive && <Segmented value={filter} options={filterOptions(reviewCount)} onChange={setFilter} size="sm" />}
       </div>
 
       <motion.div
@@ -237,9 +253,13 @@ function DeviceHeader({ device, count }: { device: DeviceState; count: number })
 }
 
 function SessionItem({ session, device, active, archived }: { session: SessionSummary; device: string; active: boolean; archived: boolean }) {
-  const waiting = ATTENTION.has(session.status);
+  const waiting = waitsForOwner(session);
+  const toReview = awaitsReview(session);
+  const canOperate = useCanOperate(device);
   // A process the hub runs must be stopped first; the engine refuses otherwise, so the button is not offered.
-  const deletable = useCanOperate(device) && !session.live;
+  const deletable = canOperate && !session.live;
+  const markable = canOperate && canMarkDone(session);
+  const result = runResult(session.lastMessagePreview);
   return (
     <motion.div
       layout
@@ -262,12 +282,18 @@ function SessionItem({ session, device, active, archived }: { session: SessionSu
           />
         )}
         <div className="relative flex items-center gap-2">
-          <StatusDot tone={STATUS_TONE[session.status]} />
-          <span className={`min-w-0 flex-1 truncate text-[13.5px] ${waiting ? "font-semibold text-ink-50" : "font-medium text-ink-200"}`}>{session.name}</span>
-          <span className={`shrink-0 text-[11px] text-ink-500 tabular-nums transition-opacity ${deletable ? "group-hover:opacity-0 group-has-[[data-armed]]:opacity-0" : ""}`}>{timeAgo(session.lastActivityAt)}</span>
+          <StatusDot tone={sessionTone(session)} />
+          <span className={`min-w-0 flex-1 truncate text-[13.5px] ${waiting || toReview ? "font-semibold text-ink-50" : "font-medium text-ink-200"}`}>{session.name}</span>
+          {/* The hover buttons take the time's place; it keeps at least their width so they never cover the name. */}
+          <span
+            className={`shrink-0 text-right text-[11px] text-ink-500 tabular-nums transition-opacity ${deletable || markable ? "group-hover:opacity-0 group-has-[[data-armed]]:opacity-0" : ""} ${markable && deletable ? "min-w-[54px]" : markable || deletable ? "min-w-[26px]" : ""}`}
+          >
+            {timeAgo(session.lastActivityAt)}
+          </span>
         </div>
         <div className="relative flex items-center gap-1.5 pl-4 text-[11.5px] text-ink-500">
-          <span className={waiting ? "text-beacon-300" : ""}>{STATUS_LABEL[session.status]}</span>
+          <span className={`shrink-0 ${waiting ? "text-beacon-300" : toReview ? "text-jade" : ""}`}>{sessionLabel(session)}</span>
+          {result && <RunResultBadge result={result} size="sm" />}
           <span>·</span>
           <span className="truncate font-mono text-[11px]">{baseName(session.cwd)}</span>
           {session.environment && <EnvironmentChip name={session.environment} size="sm" inferred={session.environmentSource === "inferred"} />}
@@ -276,8 +302,41 @@ function SessionItem({ session, device, active, archived }: { session: SessionSu
         </div>
         {session.lastMessagePreview && <p className="relative line-clamp-1 pl-4 text-[12px] text-ink-400">{session.lastMessagePreview}</p>}
       </button>
-      {deletable && <DeleteSessionButton session={session} device={device} />}
+      <div className="absolute top-2 right-2 flex items-center gap-0.5">
+        {markable && <MarkDoneButton session={session} device={device} />}
+        {deletable && <DeleteSessionButton session={session} device={device} />}
+      </div>
     </motion.div>
+  );
+}
+
+/** Marks the session done from the list, without opening it; shown on hover where the time was. */
+function MarkDoneButton({ session, device }: { session: SessionSummary; device: string }) {
+  const { push } = useToasts();
+  const [busy, setBusy] = useState(false);
+  const markDone = async () => {
+    setBusy(true);
+    try {
+      await rpc(device, "sessions.acknowledge", { sessionId: session.id });
+    } catch (err) {
+      push("error", err instanceof Error ? err.message : "İşaretlenemedi");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <motion.button
+      type="button"
+      aria-label={`${session.name} oturumunu tamamlandı olarak işaretle`}
+      title="Tamamlandı: baktım, işim bitti"
+      disabled={busy}
+      whileTap={{ scale: 0.9 }}
+      transition={{ type: "spring", stiffness: 600, damping: 34 }}
+      onClick={() => void markDone()}
+      className="grid size-6 place-items-center rounded-md text-ink-500 opacity-0 transition-[opacity,colors] group-hover:opacity-100 group-has-[[data-armed]]:opacity-0 hover:bg-jade/15 hover:text-jade focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-beacon-400/60 focus-visible:outline-none"
+    >
+      <Check className="size-3.5" strokeWidth={2.6} />
+    </motion.button>
   );
 }
 
@@ -324,7 +383,7 @@ function DeleteSessionButton({ session, device }: { session: SessionSummary; dev
         if (!armed) setArmed(true);
         else void remove();
       }}
-      className={`absolute top-2 right-2 flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-[opacity,colors] focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-beacon-400/60 focus-visible:outline-none ${
+      className={`flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-[opacity,colors] focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-beacon-400/60 focus-visible:outline-none ${
         armed ? "bg-rose-glow/15 text-rose-glow opacity-100 ring-1 ring-rose-glow/35" : "text-ink-500 opacity-0 group-hover:opacity-100 hover:bg-white/[0.06] hover:text-ink-50"
       }`}
     >
@@ -440,7 +499,7 @@ function EnvironmentTabs({ tabs, unassigned, sessions, value, onChange }: {
   const waiting = useMemo(() => {
     const keys = new Set<string>();
     for (const session of sessions) {
-      if (ATTENTION.has(session.status)) keys.add(session.environment ? session.environment.toLowerCase() : NO_ENVIRONMENT);
+      if (urgency(session) > 0) keys.add(session.environment ? session.environment.toLowerCase() : NO_ENVIRONMENT);
     }
     return keys;
   }, [sessions]);

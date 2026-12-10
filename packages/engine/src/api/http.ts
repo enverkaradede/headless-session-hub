@@ -126,6 +126,8 @@ export class LocalApi {
       { method: "DELETE", pattern: new RegExp(`^/v1/sessions/${UUID_SEGMENT}/queue$`), handle: (m) => call("sessions.clearQueue", { sessionId: m[1] }) },
       { method: "DELETE", pattern: new RegExp(`^/v1/sessions/${UUID_SEGMENT}$`), handle: (m) => call("sessions.delete", { sessionId: m[1] }) },
       { method: "POST", pattern: new RegExp(`^/v1/sessions/${UUID_SEGMENT}/queue/send$`), handle: (m) => call("sessions.sendQueued", { sessionId: m[1] }) },
+      { method: "POST", pattern: new RegExp(`^/v1/sessions/${UUID_SEGMENT}/acknowledge$`), handle: (m) => call("sessions.acknowledge", { sessionId: m[1] }) },
+      { method: "GET", pattern: /^\/v1\/runs\/defaults$/, handle: () => call("runs.defaults", {}) },
       { method: "POST", pattern: /^\/v1\/environments\/resolve$/, handle: (_m, body) => call("environments.resolve", body) },
       { method: "POST", pattern: /^\/v1\/hooks$/, handle: (_m, body, _u, signal) => this.compat.handle(HookEnvelope.parse(body), signal) },
     ];

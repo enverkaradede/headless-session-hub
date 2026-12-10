@@ -201,7 +201,7 @@ export function Segmented<T extends string>({ value, options, onChange, size = "
             key={option.value}
             type="button"
             onClick={() => onChange(option.value)}
-            className={`relative rounded-md px-3 font-medium transition-colors ${size === "sm" ? "h-6 text-[12px]" : "h-7 text-[12.5px]"} ${active ? "text-harbor-950" : "text-ink-400 hover:text-ink-50"}`}
+            className={`relative rounded-md font-medium whitespace-nowrap transition-colors ${size === "sm" ? "h-6 px-2.5 text-[12px]" : "h-7 px-3 text-[12.5px]"} ${active ? "text-harbor-950" : "text-ink-400 hover:text-ink-50"}`}
           >
             {active && (
               <motion.span layoutId={`seg-${groupId}`} className="absolute inset-0 rounded-md bg-gradient-to-b from-beacon-300 to-beacon-500" transition={{ type: "spring", stiffness: 600, damping: 38 }} />
@@ -216,9 +216,10 @@ export function Segmented<T extends string>({ value, options, onChange, size = "
 
 /**
  * Light means alive: green and glowing while work runs (or a device is online), grey and unlit once it is over.
- * busy: on its way (starting, connecting) · ready: a process is up and waiting for the next message.
+ * busy: on its way (starting, connecting) · ready: a process is up and waiting for the next message ·
+ * review: a turn ended and the owner has not marked it done (steady green; only work pulses).
  */
-export type Tone = "ok" | "working" | "attention" | "error" | "busy" | "ready" | "idle" | "deferred";
+export type Tone = "ok" | "working" | "attention" | "error" | "busy" | "ready" | "idle" | "deferred" | "review";
 
 const TONE_CLASS: Record<Tone, string> = {
   ok: "bg-jade shadow-[0_0_8px_rgba(95,212,160,0.75)]",
@@ -228,6 +229,7 @@ const TONE_CLASS: Record<Tone, string> = {
   busy: "bg-harbor-300 animate-pulse",
   ready: "bg-harbor-300",
   idle: "bg-ink-500",
+  review: "bg-jade shadow-[0_0_8px_rgba(95,212,160,0.65)]",
   deferred: "bg-violet-glow shadow-[0_0_8px_rgba(167,139,250,0.7)]",
 };
 
@@ -262,7 +264,7 @@ export function Chip({ children, tone = "neutral" }: { children: ReactNode; tone
     jade: "border-jade/30 bg-jade/10 text-jade",
     violet: "border-violet-glow/30 bg-violet-glow/10 text-violet-glow",
   };
-  return <span className={`inline-flex h-5 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium ${tones[tone]}`}>{children}</span>;
+  return <span className={`inline-flex h-5 shrink-0 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium whitespace-nowrap ${tones[tone]}`}>{children}</span>;
 }
 
 export function EmptyState({ icon, title, body, action }: { icon: IconType; title: string; body: string; action?: ReactNode }) {

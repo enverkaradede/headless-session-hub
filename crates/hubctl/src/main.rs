@@ -42,6 +42,9 @@ const HOOK_EVENTS: [&str; 6] = ["SessionStart", "SessionEnd", "Stop", "Notificat
 /// `claude -p` cannot use AskUserQuestion, so runs are told how to ask in a way the hub recognises.
 const QUESTION_HINT: &str = "This run is unattended and supervised through Session Hub. If you need a decision or information from the user, finish your reply with exactly one clear question on its own last line, ending with a question mark, and stop.";
 const APPEND_PROMPT_FLAG: &str = "--append-system-prompt";
+const PERMISSION_MODE_FLAG: &str = "--permission-mode";
+/// Working modes of the app a run can be given; "default" is left out, since a run without the flag asks anyway.
+const RUN_PERMISSION_MODES: [&str; 4] = ["auto", "acceptEdits", "plan", "dontAsk"];
 const RESULT_REPORT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Upper bound on the stdout kept to find the final result line of a JSON run.
 const MAX_CAPTURED_OUTPUT: usize = 8 * 1024 * 1024;
@@ -339,6 +342,95 @@ fn load_environment(environment: &str) -> Result<Option<Vec<(String, String)>>, 
     }
 }
 
+/// Whether the claude args already choose how permissions are handled; then the app's default stays out.
+fn sets_permission_mode(args: &[OsString]) -> bool {
+    args.iter().any(|arg| {
+        let arg = arg.to_string_lossy();
+        arg == PERMISSION_MODE_FLAG || arg.starts_with(&format!("{PERMISSION_MODE_FLAG}=")) || arg == "--dangerously-skip-permissions"
+    })
+}
+
+/// Whether Claude Code settings choose a default working mode of their own. "default" (or "manual") is the same
+/// as choosing none: claude then asks for every permission, which is what the app's mode is there to avoid.
+fn declares_default_mode(settings: &Value) -> bool {
+    settings
+        .get("permissions")
+        .and_then(|permissions| permissions.get("defaultMode"))
+        .and_then(Value::as_str)
+        .is_some_and(|mode| mode != "default" && mode != "manual")
+}
+
+fn settings_file_declares_mode(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|settings| declares_default_mode(&settings))
+}
+
+/// The settings files that can choose a run's mode: the project's, from `cwd` up to its repository root, and
+/// the user's. Walking past the project root can only find more reasons to leave the mode alone.
+fn mode_settings_files(cwd: &Path, user_config_dir: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for dir in cwd.ancestors() {
+        files.push(dir.join(".claude").join("settings.json"));
+        files.push(dir.join(".claude").join("settings.local.json"));
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    if let Some(config_dir) = user_config_dir {
+        files.push(config_dir.join("settings.json"));
+    }
+    files
+}
+
+/// A `--settings` the caller passes: inline JSON or a file.
+fn settings_arg_declares_mode(args: &[OsString]) -> bool {
+    args.windows(2).filter(|pair| pair[0] == "--settings").any(|pair| {
+        let value = pair[1].to_string_lossy();
+        if value.trim_start().starts_with('{') {
+            serde_json::from_str::<Value>(&value).is_ok_and(|settings| declares_default_mode(&settings))
+        } else {
+            settings_file_declares_mode(Path::new(value.as_ref()))
+        }
+    })
+}
+
+/// Whether the run's own configuration already picks its working mode, so the app's default stays out.
+fn configuration_sets_mode(args: &[OsString]) -> bool {
+    if settings_arg_declares_mode(args) {
+        return true;
+    }
+    let Ok(cwd) = env::current_dir() else { return false };
+    let user_config_dir = env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| dirs::home_dir().map(|home| home.join(".claude")));
+    mode_settings_files(&cwd, user_config_dir).iter().any(|file| settings_file_declares_mode(file))
+}
+
+/// The `--permission-mode` value for the app's default working mode, as `/v1/runs/defaults` answers it. None for
+/// "default" (claude's own) and for anything this hubctl does not know, so an unknown mode never breaks a run.
+fn run_permission_mode(answer: &Value) -> Option<&str> {
+    let mode = answer.get("permissionMode").and_then(Value::as_str)?;
+    RUN_PERMISSION_MODES.contains(&mode).then_some(mode)
+}
+
+/// The working mode chosen in the app, for a run that sets none. Without it a skill's claude -p run starts in
+/// claude's own mode and asks for every permission, though the app is set to decide automatically.
+fn default_permission_mode() -> Option<String> {
+    match api("GET", "/v1/runs/defaults", None, STATUS_TIMEOUT) {
+        Ok((200, answer)) => run_permission_mode(&answer).map(str::to_owned),
+        // An engine from before 0.6 has no defaults to give: the run keeps claude's own mode, as it always did.
+        Ok((404, _)) => None,
+        Ok((status, answer)) => {
+            eprintln!("hubctl: could not read the app's working mode ({status}: {answer}); claude uses its own");
+            None
+        }
+        Err(err) => {
+            eprintln!("hubctl: could not read the app's working mode ({err}); claude uses its own");
+            None
+        }
+    }
+}
+
 /// What a run does when its environment's variables cannot be loaded. `--env` promises them, so the run stops
 /// rather than test against whatever the shell points at; an inherited HUB_ENV only labels the run.
 fn must_load_environment(from_flag: bool) -> bool {
@@ -368,7 +460,16 @@ fn run(args: Vec<OsString>) -> ExitCode {
     let claude_args = if parsed.question_hint { with_question_hint(parsed.claude_args) } else { parsed.claude_args };
     let capture = json_output(&claude_args);
     let mut command = Command::new(&claude);
-    command.arg("--settings").arg(settings).args(&claude_args).env(RUN_HOOKS_ENV, "1").env(RUN_META_ENV, &meta);
+    command.arg("--settings").arg(settings);
+    // Before the caller's args: anything after a `--` among them would be read as the prompt.
+    // A mode chosen on the command line or in settings files stays; only a run that chooses none gets the app's.
+    if !sets_permission_mode(&claude_args)
+        && !configuration_sets_mode(&claude_args)
+        && let Some(mode) = default_permission_mode()
+    {
+        command.arg(PERMISSION_MODE_FLAG).arg(mode);
+    }
+    command.args(&claude_args).env(RUN_HOOKS_ENV, "1").env(RUN_META_ENV, &meta);
     // --env wins over an inherited HUB_ENV; the tests the session runs see the same value. The environment's
     // variables win over the shell's: `--env next` must not test against a BASE_URL left over from dev.
     let environment = parsed.environment.clone().or_else(|| env::var(ENVIRONMENT_ENV).ok());
@@ -632,6 +733,57 @@ mod tests {
         assert!(final_result(b"plain text answer").is_none());
         assert!(json_output(&["-p", "x", "--output-format", "stream-json"].map(OsString::from)));
         assert!(!json_output(&["-p", "x"].map(OsString::from)));
+    }
+
+    #[test]
+    fn leaves_the_working_mode_to_a_run_that_chooses_one() {
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(sets_permission_mode(&args(&["-p", "test", "--permission-mode", "plan"])));
+        assert!(sets_permission_mode(&args(&["--permission-mode=acceptEdits", "-p", "test"])));
+        assert!(sets_permission_mode(&args(&["--dangerously-skip-permissions", "-p", "test"])));
+        assert!(!sets_permission_mode(&args(&["-p", "test"])));
+        // A prompt that merely mentions the flag is not the flag.
+        assert!(!sets_permission_mode(&args(&["-p", "explain --permission-mode"])));
+        assert!(!sets_permission_mode(&args(&["--allow-dangerously-skip-permissions", "-p", "test"])));
+    }
+
+    #[test]
+    fn respects_a_working_mode_chosen_in_settings_but_not_an_explicit_default() {
+        assert!(declares_default_mode(&json!({ "permissions": { "defaultMode": "bypassPermissions" } })));
+        assert!(declares_default_mode(&json!({ "permissions": { "defaultMode": "acceptEdits" } })));
+        assert!(!declares_default_mode(&json!({ "permissions": { "defaultMode": "default" } })));
+        assert!(!declares_default_mode(&json!({ "permissions": { "defaultMode": "manual" } })));
+        assert!(!declares_default_mode(&json!({ "permissions": { "allow": ["Bash"] } })));
+        let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(settings_arg_declares_mode(&args(&["--settings", r#"{"permissions":{"defaultMode":"plan"}}"#, "-p", "x"])));
+        assert!(!settings_arg_declares_mode(&args(&["--settings", r#"{"hooks":{}}"#, "-p", "x"])));
+    }
+
+    #[test]
+    fn finds_project_settings_up_to_the_repository_root_and_the_users() {
+        let root = env::temp_dir().join(format!("hubctl-mode-{}", std::process::id()));
+        let repo = root.join("repo");
+        let nested = repo.join("e2e").join("checkout");
+        std::fs::create_dir_all(nested.join(".claude")).expect("nested dir");
+        std::fs::create_dir_all(repo.join(".git")).expect("repo marker");
+        std::fs::create_dir_all(repo.join(".claude")).expect("project settings dir");
+        std::fs::create_dir_all(root.join(".claude")).expect("outside dir");
+        let files = mode_settings_files(&nested, Some(root.join("user")));
+        assert!(files.contains(&repo.join(".claude").join("settings.local.json")));
+        assert!(files.contains(&root.join("user").join("settings.json")));
+        assert!(!files.contains(&root.join(".claude").join("settings.json")), "stops at the repository root");
+        std::fs::write(repo.join(".claude").join("settings.json"), r#"{"permissions":{"defaultMode":"acceptEdits"}}"#).expect("write settings");
+        assert!(files.iter().any(|file| settings_file_declares_mode(file)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn passes_only_working_modes_claude_takes_as_a_flag() {
+        assert_eq!(run_permission_mode(&json!({ "permissionMode": "auto" })), Some("auto"));
+        assert_eq!(run_permission_mode(&json!({ "permissionMode": "acceptEdits" })), Some("acceptEdits"));
+        assert_eq!(run_permission_mode(&json!({ "permissionMode": "default" })), None, "claude's own mode needs no flag");
+        assert_eq!(run_permission_mode(&json!({ "permissionMode": "someFutureMode" })), None);
+        assert_eq!(run_permission_mode(&json!({})), None);
     }
 
     #[test]

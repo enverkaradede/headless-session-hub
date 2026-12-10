@@ -14,7 +14,7 @@ export function EnvironmentChip({ name, size = "md", inferred = false }: { name:
   return (
     <span
       title={inferred ? INFERRED_ENVIRONMENT_HINT : undefined}
-      className={`inline-flex shrink-0 items-center gap-1 rounded-md border font-medium ${size === "sm" ? "h-4 px-1 text-[10px]" : "h-5 px-1.5 text-[11px]"} ${tone.chip} ${inferred ? "border-dashed" : ""}`}
+      className={`inline-flex shrink-0 items-center gap-1 rounded-md border font-medium whitespace-nowrap ${size === "sm" ? "h-4 px-1 text-[10px]" : "h-5 px-1.5 text-[11px]"} ${tone.chip} ${inferred ? "border-dashed" : ""}`}
     >
       <EnvironmentDot name={name} />
       {inferred && <span aria-label="tahmini">~</span>}

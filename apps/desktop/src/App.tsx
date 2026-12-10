@@ -124,11 +124,12 @@ function closeViewOnEscape(): () => void {
   return () => window.removeEventListener("keydown", onKey);
 }
 
+/** Two soft glows behind the app, drawn as gradients (see `.backdrop-glow` in styles.css for why not a blur). */
 function Backdrop() {
   return (
-    <div className="pointer-events-none absolute inset-0">
-      <div className="absolute -top-48 right-[-12%] size-[680px] rounded-full bg-harbor-600/25 blur-[120px]" />
-      <div className="absolute bottom-[-32%] left-[18%] size-[560px] rounded-full bg-beacon-500/[0.07] blur-[120px]" />
+    <div className="pointer-events-none absolute inset-0 overflow-hidden">
+      <div className="backdrop-glow backdrop-glow-cool" />
+      <div className="backdrop-glow backdrop-glow-warm" />
     </div>
   );
 }

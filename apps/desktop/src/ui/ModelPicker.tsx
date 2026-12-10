@@ -5,7 +5,8 @@ import { Input, Select } from "./kit";
 
 const CUSTOM = "__custom__";
 
-export function ModelPicker({ value, onChange, size = "md" }: { value: string; onChange: (next: string) => void; size?: "sm" | "md" }) {
+/** `fill` stretches it over its container (a details column); the id field of "Özel…" then goes below. */
+export function ModelPicker({ value, onChange, size = "md", fill = false }: { value: string; onChange: (next: string) => void; size?: "sm" | "md"; fill?: boolean }) {
   const preset = modelPreset(value);
   const [custom, setCustom] = useState(preset === null);
   const [draft, setDraft] = useState(preset === null ? value : "");
@@ -18,7 +19,7 @@ export function ModelPicker({ value, onChange, size = "md" }: { value: string; o
   }, [value]);
   const options = [...MODEL_PRESETS, { value: CUSTOM, label: "Özel…" }];
   return (
-    <div className="flex items-center gap-2" title={value && preset !== value ? value : undefined}>
+    <div className={fill ? "flex flex-col gap-2" : "flex items-center gap-2"} title={value && preset !== value ? value : undefined}>
       <Select
         label="Model"
         value={custom ? CUSTOM : (preset ?? "")}
@@ -32,7 +33,7 @@ export function ModelPicker({ value, onChange, size = "md" }: { value: string; o
           setCustom(false);
           onChange(next);
         }}
-        className={size === "sm" ? "h-7 text-[12px]" : ""}
+        className={fill ? "h-8 w-full text-[12.5px]" : size === "sm" ? "h-7 text-[12px]" : ""}
       />
       {custom && (
         <Input
@@ -48,7 +49,7 @@ export function ModelPicker({ value, onChange, size = "md" }: { value: string; o
           onKeyDown={(event) => {
             if (event.key === "Enter") event.currentTarget.blur();
           }}
-          className={size === "sm" ? "h-7 w-44 text-[12px]" : "w-48"}
+          className={fill ? "h-8 w-full text-[12px]" : size === "sm" ? "h-7 w-44 text-[12px]" : "w-48"}
         />
       )}
     </div>

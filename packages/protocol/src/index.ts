@@ -109,6 +109,11 @@ export const SessionSummary = z.object({
   environment: z.string().nullable().default(null),
   /** Where `environment` came from; null when nothing set it. Absent from engines before 0.5. */
   environmentSource: EnvironmentSource.nullable().default(null),
+  /**
+   * A turn ended (an answer, a question, a block, an error) and the owner has not marked the session
+   * "Tamamlandı" since. Absent from engines before 0.6: read a missing value as false.
+   */
+  needsReview: z.boolean().default(false),
 });
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
@@ -392,6 +397,8 @@ export const EngineSettings = z.object({
   defaultPermissionMode: PermissionMode,
   /** Ask app sessions to use AskUserQuestion (a card in the hub) instead of plain-text questions. */
   askViaTool: z.boolean(),
+  /** A desktop notification when a session's turn ends (finished or failed). Absent before 0.6: read as true. */
+  notifyOnTurnEnd: z.boolean(),
   webhooks: z.array(WebhookConfig),
   /** Absent from 0.2.x engines; read it as `settings.projects ?? []` for paired devices. */
   projects: z.array(Project).max(MAX_PROJECTS),
@@ -416,6 +423,7 @@ export const DEFAULT_SETTINGS: EngineSettings = {
   defaultModel: null,
   defaultPermissionMode: "auto",
   askViaTool: true,
+  notifyOnTurnEnd: true,
   webhooks: [],
   projects: [],
 };
@@ -561,6 +569,8 @@ export const RpcSchemas = {
   "sessions.delete": SessionIdParams,
   /** Resumes with the queued messages now instead of waiting for the claude -p process to report its end. */
   "sessions.sendQueued": SessionIdParams,
+  /** The owner looked at what the session did ("Tamamlandı"): it stops asking for review until a turn ends again. */
+  "sessions.acknowledge": SessionIdParams,
   "catalog.list": CatalogParams,
   /** How many sessions a retention of `days` would delete right now (the settings page confirms with it). */
   "sessions.expiredCount": z.object({ days: z.number().int().min(1).max(3650) }),
@@ -571,6 +581,8 @@ export const RpcSchemas = {
    * `hubctl run --env`. Local callers only: never a paired device.
    */
   "environments.resolve": z.object({ cwd: z.string().min(1).max(4096), environment: EnvironmentName }),
+  /** What a run started outside the app (`hubctl run`) takes from the app's settings when it does not say. */
+  "runs.defaults": z.object({}),
   "settings.get": z.object({}),
   "settings.update": EngineSettings.partial(),
   "hooks.status": z.object({}),
@@ -637,6 +649,11 @@ export interface ResolvedEnvironment {
   variables: Record<string, string>;
 }
 
+/** Defaults a `hubctl run` applies to a claude -p run that leaves them out. Absent from engines before 0.6. */
+export interface RunDefaults {
+  permissionMode: PermissionMode;
+}
+
 export interface RpcResults {
   "engine.info": EngineInfo;
   "sessions.list": SessionSummary[];
@@ -652,10 +669,12 @@ export interface RpcResults {
   "sessions.clearQueue": SessionSummary;
   "sessions.delete": { sessionId: string };
   "sessions.sendQueued": SessionSummary;
+  "sessions.acknowledge": SessionSummary;
   "catalog.list": Catalog;
   "sessions.expiredCount": { count: number };
   "sessions.attachment": AttachmentRef & { data: string };
   "environments.resolve": ResolvedEnvironment;
+  "runs.defaults": RunDefaults;
   "settings.get": EngineSettings;
   "settings.update": EngineSettings;
   "hooks.status": HooksStatus;

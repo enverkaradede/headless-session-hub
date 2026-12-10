@@ -104,6 +104,10 @@ const MIGRATIONS: readonly string[] = [
    CREATE INDEX sessions_last_activity ON sessions(last_activity_at);`,
   // v7: attachments of queued messages, index for index with queued_messages.
   `ALTER TABLE sessions ADD COLUMN queued_attachments TEXT;`,
+  // v8: a turn ended and the owner has not marked it done. Sessions waiting for the owner right now start out
+  // asking for review, so they keep their colour; everything else starts reviewed.
+  `ALTER TABLE sessions ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0;
+   UPDATE sessions SET needs_review = 1 WHERE status IN ('waiting_input', 'waiting_permission', 'usage_limit', 'deferred');`,
 ];
 
 /** Launch parameters kept so a closed session can be resumed with the same options. */
@@ -182,6 +186,7 @@ function toSession(row: Row): SessionRow {
     queuedAttachments: json<AttachmentRef[][]>(row, "queued_attachments", []),
     environment: strOrNull(row, "environment"),
     environmentSource: strOrNull(row, "environment_source") as EnvironmentSource | null,
+    needsReview: num(row, "needs_review") === 1,
     launch: json<LaunchConfig>(row, "launch", { permissionMode: "default" }),
   };
 }
@@ -246,6 +251,7 @@ const SESSION_COLUMNS: Record<keyof SessionRow, string> = {
   queuedAttachments: "queued_attachments",
   environment: "environment",
   environmentSource: "environment_source",
+  needsReview: "needs_review",
   launch: "launch",
 };
 const JSON_SESSION_FIELDS = new Set<keyof SessionRow>(["labels", "usageLimit", "queuedMessages", "queuedAttachments", "launch"]);

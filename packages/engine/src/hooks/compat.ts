@@ -4,7 +4,7 @@
  */
 import { z } from "zod";
 import type { SessionRow } from "../db.ts";
-import type { EngineSettings, RequestAnswer } from "@hub/protocol";
+import { PermissionMode, type EngineSettings, type RequestAnswer } from "@hub/protocol";
 import type { Clock } from "../clock.ts";
 import { EngineError } from "../errors.ts";
 import { expandHome } from "../claude.ts";
@@ -74,6 +74,7 @@ export class CompatLayer {
     // The hub already resumed this session itself; late hooks from the earlier external process must not touch it.
     if (this.manager.isLive(tracked.id)) return {};
     this.adoptDeclaredEnvironment(tracked, envelope);
+    this.adoptPermissionMode(tracked, base.data.permission_mode);
     switch (envelope.event) {
       case "SessionStart": {
         this.manager.compatTurnStarted(tracked.id);
@@ -126,7 +127,7 @@ export class CompatLayer {
       cwd,
       profileId: this.profileForTranscript(base.transcript_path ?? null),
       model: null,
-      permissionMode: base.permission_mode ?? null,
+      permissionMode: PermissionMode.safeParse(base.permission_mode).data ?? null,
       origin: "hook",
       status: "running",
       endReason: null,
@@ -143,6 +144,7 @@ export class CompatLayer {
       queuedAttachments: [],
       environment: requested ? resolveEnvironment(this.settings().projects, cwd, requested).name : null,
       environmentSource: requested ? "declared" : null,
+      needsReview: false,
       launch: { permissionMode: base.permission_mode ?? "default" },
     };
     this.manager.compatRegister(row);
@@ -190,6 +192,20 @@ export class CompatLayer {
     this.manager.compatAnnotate(row.id, { environment: name, environmentSource: "declared" });
     row.environment = name;
     row.environmentSource = "declared";
+  }
+
+  /**
+   * claude -p reports its working mode on every hook except SessionStart, the one that registers the session.
+   * The first report fills it in, so the app shows the run's real mode and resumes the session with it instead
+   * of asking for every permission. Known only once: a mode picked in the app afterwards is not overwritten.
+   */
+  private adoptPermissionMode(row: SessionRow, reported: string | undefined): void {
+    const mode = PermissionMode.safeParse(reported);
+    if (!mode.success || row.permissionMode !== null) return;
+    const launch = { ...row.launch, permissionMode: mode.data };
+    this.manager.compatAnnotate(row.id, { permissionMode: mode.data, launch });
+    row.permissionMode = mode.data;
+    row.launch = launch;
   }
 
   /**

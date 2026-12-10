@@ -85,6 +85,20 @@ button {
 }
 
 /*
+ * The conversation's text can be selected, quoted and copied (Erdem asked for it, Enver agreed 2026-12-10);
+ * everything around it stays native.
+ */
+.selectable {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.selectable ::selection {
+  background: rgb(255 169 92 / 0.32);
+}
+
+/*
  * The session's reading column: fills the space it is given (a full-screen window as well as a docked
  * half) and stops only where lines would become too long to follow (SESSION_COLUMN_MAX in lib/layout.ts).
  * Header, timeline and composer share it; the session view sets one gutter for all of them.
@@ -92,8 +106,48 @@ button {
 .session-column {
   margin-inline: auto;
   width: 100%;
-  max-width: 1360px;
+  max-width: 1600px;
   padding-inline: var(--session-gutter, 2rem);
+}
+
+/*
+ * The window's two backdrop glows. They are radial gradients, not blurred discs (`filter: blur(120px)`): WebKit
+ * (the macOS window) does not always repaint what lies under a large filter layer once a small element above
+ * it stops animating, so a copy button fading out after hover left a square of bare, glow-less background.
+ * The gradient stops follow a disc blurred by 120 px: full colour to about 2σ inside the edge, half at the
+ * edge, nothing 2σ outside it.
+ */
+.backdrop-glow {
+  position: absolute;
+  border-radius: 9999px;
+}
+
+.backdrop-glow-cool {
+  /* A 680 px disc, centred 148 px from the top and 12% + 340 px from the right edge. */
+  top: -432px;
+  right: calc(-12% - 240px);
+  width: 1160px;
+  height: 1160px;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--color-harbor-600) 25%, transparent) 17%,
+    color-mix(in srgb, var(--color-harbor-600) 12.5%, transparent) 59%,
+    transparent 100%
+  );
+}
+
+.backdrop-glow-warm {
+  /* A 560 px disc, its centre 32% − 280 px below the bottom edge and 18% + 280 px from the left. */
+  bottom: calc(-32% - 240px);
+  left: calc(18% - 240px);
+  width: 1040px;
+  height: 1040px;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--color-beacon-500) 7%, transparent) 15%,
+    color-mix(in srgb, var(--color-beacon-500) 3.5%, transparent) 54%,
+    transparent 100%
+  );
 }
 
 .scroll-quiet {

@@ -47,6 +47,9 @@ describe("session retention", () => {
     h.clock.advance(8 * DAY_MS);
     await observedRun(h, RECENT, "done");
     expect(h.manager.get(ASKING).status).toBe("waiting_input");
+    // Marked done by the owner; an unreviewed run is kept (see the review tests).
+    h.manager.acknowledge(OLD, ACTOR);
+    h.manager.acknowledge(ASKING, ACTOR);
 
     h.setSettings({ sessionRetentionDays: 7 });
     expect(h.manager.expiredCount(7)).toEqual({ count: 1 });

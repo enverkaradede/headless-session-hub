@@ -104,7 +104,7 @@ function CopyButton({ text }: { text: string }) {
           window.setTimeout(() => setCopied(false), 1400);
         });
       }}
-      className="grid size-6 place-items-center rounded-md text-ink-500 opacity-0 transition-all group-hover:opacity-100 hover:bg-white/[0.06] hover:text-ink-50"
+      className="grid size-6 place-items-center rounded-md text-ink-500 opacity-0 transition-[opacity,background-color,color] group-hover:opacity-100 hover:bg-white/[0.06] hover:text-ink-50"
     >
       {copied ? <Check className="size-3.5 text-jade" /> : <Copy className="size-3.5" />}
     </button>
@@ -113,7 +113,7 @@ function CopyButton({ text }: { text: string }) {
 
 function Markdown({ text }: { text: string }) {
   return (
-    <div className="prose-hub">
+    <div className="prose-hub selectable">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
@@ -141,7 +141,7 @@ function Markdown({ text }: { text: string }) {
 function HandbackRow({ report }: { report: string }) {
   return (
     <div className="group flex gap-1.5">
-      <div className="max-w-[86%] rounded-2xl rounded-tl-md border border-violet-glow/25 bg-violet-glow/[0.06] px-4 py-2.5">
+      <div className="max-w-[min(86%,1080px)] rounded-2xl rounded-tl-md border border-violet-glow/25 bg-violet-glow/[0.06] px-4 py-2.5">
         <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-violet-glow">
           <Send className="size-3" /> Ana konuşmaya rapor
         </div>
@@ -167,7 +167,7 @@ function EventRow({ event }: { event: TimelineEvent }) {
           {event.text.trim() !== "" && (
             <div className="group flex w-full justify-end gap-1.5">
               <CopyButton text={event.text} />
-              <div className="max-w-[78%] rounded-2xl rounded-tr-md border border-beacon-400/20 bg-gradient-to-b from-beacon-400/[0.13] to-beacon-400/[0.06] px-4 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap text-ink-50">
+              <div className="selectable max-w-[min(78%,960px)] rounded-2xl rounded-tr-md border border-beacon-400/20 bg-gradient-to-b from-beacon-400/[0.13] to-beacon-400/[0.06] px-4 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap text-ink-50">
                 {event.text}
               </div>
             </div>
@@ -179,14 +179,14 @@ function EventRow({ event }: { event: TimelineEvent }) {
     case "assistant_text":
       return (
         <div className="group flex gap-1.5">
-          <div className="max-w-[86%] rounded-2xl rounded-tl-md border border-white/[0.06] bg-harbor-850/70 px-4 py-2.5">
+          <div className="max-w-[min(86%,1080px)] rounded-2xl rounded-tl-md border border-white/[0.06] bg-harbor-850/70 px-4 py-2.5">
             <Markdown text={event.text} />
           </div>
           <CopyButton text={event.text} />
         </div>
       );
     case "thinking":
-      return <Collapsible icon={<Brain className="size-3.5" />} title="Düşünme" tone="muted" body={<p className="text-[12.5px] leading-relaxed whitespace-pre-wrap text-ink-400">{event.text}</p>} />;
+      return <Collapsible icon={<Brain className="size-3.5" />} title="Düşünme" tone="muted" body={<p className="selectable text-[12.5px] leading-relaxed whitespace-pre-wrap text-ink-400">{event.text}</p>} />;
     case "request_opened": {
       const isQuestion = (event.data as { kind?: string } | null)?.kind === "question";
       return (
@@ -260,11 +260,11 @@ function ToolRow({ use, result }: { use: TimelineEvent; result: TimelineEvent | 
       trailing={result ? null : <span className="text-[11px] text-ink-500">çalışıyor…</span>}
       body={
         <div className="space-y-2">
-          <pre className="scroll-quiet max-h-64 overflow-auto rounded-lg border border-white/[0.06] bg-harbor-950/80 p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-ink-200">
+          <pre className="selectable scroll-quiet max-h-64 overflow-auto rounded-lg border border-white/[0.06] bg-harbor-950/80 p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-ink-200">
             {JSON.stringify(use.data, null, 2)}
           </pre>
           {result && (
-            <pre className={`scroll-quiet max-h-72 overflow-auto rounded-lg border p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap ${isError ? "border-rose-glow/25 bg-rose-glow/[0.06] text-rose-glow" : "border-white/[0.06] bg-harbor-950/60 text-ink-400"}`}>
+            <pre className={`selectable scroll-quiet max-h-72 overflow-auto rounded-lg border p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap ${isError ? "border-rose-glow/25 bg-rose-glow/[0.06] text-rose-glow" : "border-white/[0.06] bg-harbor-950/60 text-ink-400"}`}>
               {result.text || "(boş çıktı)"}
             </pre>
           )}

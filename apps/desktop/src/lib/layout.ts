@@ -38,8 +38,11 @@ export function visibleFraction(slot: VerticalSpan, viewport: VerticalSpan): num
   return Math.max(0, visible) / height;
 }
 
-/** Widest the session's reading column grows; keep in sync with `.session-column` in styles.css. */
-export const SESSION_COLUMN_MAX = 1360;
+/**
+ * Widest the session's column grows; keep in sync with `.session-column` in styles.css. Tool rows and cards
+ * fill it; prose bubbles keep their own reading cap (Timeline).
+ */
+export const SESSION_COLUMN_MAX = 1600;
 const GUTTER_SHARE = 0.04;
 const GUTTER_MIN = 32;
 const GUTTER_MAX = 64;
@@ -59,6 +62,26 @@ export function sessionGutter(areaWidth: number): number {
  */
 export function headerReserve(areaWidth: number, reserved: number): number {
   return Math.max(0, Math.min(reserved, areaWidth - SESSION_COLUMN_MAX));
+}
+
+/** The app's sidebar beside every page. */
+export const SIDEBAR_WIDTH = 312;
+
+/**
+ * From this window width on, the session's details and controls (status, environment, model, working mode,
+ * folder, cost, labels) leave the header for a column on the right. It follows the window, not the session
+ * area, so a docking subagent never makes it come and go. It opens only where the area left beside it still
+ * docks a subagent: a narrower threshold would make a wider window lose the dock.
+ */
+export const INFO_PANEL_MIN_WINDOW = 1820;
+const INFO_PANEL_SHARE = 0.15;
+export const INFO_PANEL_MIN_WIDTH = 320;
+export const INFO_PANEL_MAX_WIDTH = 400;
+
+/** Width of the session's details column in a window `windowWidth` pixels wide, or 0 when it stays in the header. */
+export function infoPanelWidth(windowWidth: number): number {
+  if (windowWidth < INFO_PANEL_MIN_WINDOW) return 0;
+  return Math.round(Math.min(INFO_PANEL_MAX_WIDTH, Math.max(INFO_PANEL_MIN_WIDTH, windowWidth * INFO_PANEL_SHARE)));
 }
 
 /** Forms and settings: label, hint and control stay close together at this width. */

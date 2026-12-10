@@ -15,7 +15,7 @@ export function EnvironmentPicker({ session, device, canOperate }: { session: Se
   const [open, setOpen] = useState(false);
   if (!canOperate) return session.environment ? <EnvironmentChip name={session.environment} inferred={session.environmentSource === "inferred"} /> : null;
   return (
-    <div className="relative">
+    <div className="relative shrink-0">
       <button
         type="button"
         aria-haspopup="listbox"
@@ -27,7 +27,7 @@ export function EnvironmentPicker({ session, device, canOperate }: { session: Se
         {session.environment ? (
           <EnvironmentChip name={session.environment} inferred={session.environmentSource === "inferred"} />
         ) : (
-          <span className="inline-flex h-5 items-center gap-1 rounded-md border border-dashed border-white/15 px-1.5 text-[11px] text-ink-500 group-hover:text-ink-200">
+          <span className="inline-flex h-5 items-center gap-1 rounded-md border border-dashed border-white/15 px-1.5 text-[11px] whitespace-nowrap text-ink-500 group-hover:text-ink-200">
             <Layers className="size-3" />
             Ortam yok
           </span>

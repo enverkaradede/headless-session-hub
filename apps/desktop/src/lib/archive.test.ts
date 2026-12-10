@@ -22,6 +22,13 @@ describe("isArchived", () => {
     expect(isArchived(session("idle", 90, true), NOW, 2)).toBe(false);
   });
 
+  it("never archives a turn nobody has marked done, and archives it once marked", () => {
+    expect(isArchived({ ...session("done", 30), needsReview: true }, NOW, 2)).toBe(false);
+    expect(isArchived({ ...session("error", 30), needsReview: true }, NOW, 2)).toBe(false);
+    expect(isArchived({ ...session("done", 30), needsReview: false }, NOW, 2)).toBe(true);
+    expect(isArchived({ ...session("waiting_input", 30), needsReview: false }, NOW, 2)).toBe(true);
+  });
+
   it("follows the configured threshold", () => {
     expect(isArchived(session("done", 5), NOW, 7)).toBe(false);
     expect(isArchived(session("done", 8), NOW, 7)).toBe(true);

@@ -1,14 +1,13 @@
 /** One session: header with status and stats, live timeline, pending request cards and the composer. */
 import type { PendingRequest, RequestAnswer, SessionSummary } from "@hub/protocol";
-import { ArrowUp, ChevronsUp, CircleAlert, Gauge, Hourglass, ListOrdered, ListPlus, LoaderCircle, MessageCircleQuestion, Play, Send, Square, Tag, Trash2 } from "lucide-react";
+import { ArrowUp, ChevronsUp, CircleAlert, Gauge, Hourglass, ListOrdered, ListPlus, LoaderCircle, MessageCircleQuestion, Play, Send, Tag, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import type { PermissionMode } from "@hub/protocol";
-import { ATTENTION, PERMISSION_MODES, STATUS_LABEL, STATUS_TONE, epochToMs, formatCost, formatDateTime, formatTokens, timeAgo } from "../lib/format";
-import { ModelPicker } from "../ui/ModelPicker";
+import { epochToMs, formatCost, formatDateTime, formatTokens, timeAgo } from "../lib/format";
+import { sessionTone } from "../lib/review";
 import { HubError, LOCAL, rpc } from "../lib/ipc";
 import { hub, timelineKey, useHub } from "../lib/store";
-import { Button, Chip, Select, StatusDot, TextArea } from "../ui/kit";
+import { Button, StatusDot, TextArea } from "../ui/kit";
 import { useToasts } from "../ui/toasts";
 import { CommandPalette, useCommandPalette } from "./CommandPalette";
 import { EnvironmentPicker } from "./EnvironmentPicker";
@@ -19,8 +18,19 @@ import { Timeline } from "./Timeline";
 import { AttachButton, AttachmentTray, DropOverlay, useAttachmentDraft, useAttachmentsSupported, useFileDrop, usePasteAttachments, type AttachmentDraft } from "./AttachmentDraft";
 import { AttachmentDevice } from "./MessageAttachments";
 import { toInput } from "../lib/attachments";
-import { headerReserve, sessionGutter, subagentLayout } from "../lib/layout";
+import { headerReserve, infoPanelWidth, sessionGutter, subagentLayout } from "../lib/layout";
 import { useElementWidth } from "../ui/useElementWidth";
+import { useWindowWidth } from "../ui/useWindowWidth";
+import { useAutoGrow } from "../ui/useAutoGrow";
+
+/** The composer grows with the message up to about nine lines, then scrolls. */
+const COMPOSER_MAX_HEIGHT = 220;
+import { COST_HINT, MarkDoneButton, SessionControls, SessionInfoPanel, SessionResult, StatusChip, StopButton } from "./SessionInfoPanel";
+import { quoteInto } from "../lib/selection";
+import { SELECTION_SCOPE_ATTRIBUTE, SelectionMenu } from "./SelectionMenu";
+
+/** Hands text picked in the conversation to the composer, which owns the message being written. */
+type QuoteTarget = React.MutableRefObject<((text: string) => void) | null>;
 
 const NEAR_BOTTOM_PX = 140;
 const EMPTY_REQUESTS: PendingRequest[] = [];
@@ -50,6 +60,7 @@ export function SessionView({ device, sessionId }: { device: string; sessionId: 
   const { push } = useToasts();
   const scroller = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
+  const quoteTarget: QuoteTarget = useRef(null);
 
   const pending = useMemo(() => allRequests.filter((request) => request.state === "open" || request.state === "deferred"), [allRequests]);
   const subagents = useMemo(() => buildSubagentIndex(events ?? []), [events]);
@@ -69,6 +80,8 @@ export function SessionView({ device, sessionId }: { device: string; sessionId: 
     setSubagentStack(next);
   };
   const [area, areaWidth] = useElementWidth<HTMLDivElement>();
+  // Wide windows move the session's details out of the header into a column of their own.
+  const panelWidth = infoPanelWidth(useWindowWidth());
   const layout = subagentLayout(areaWidth);
   const [content, setContent] = useState<HTMLDivElement | null>(null);
 
@@ -132,10 +145,12 @@ export function SessionView({ device, sessionId }: { device: string; sessionId: 
   return (
     <SubagentMorphEpoch.Provider value={morphEpoch}>
       <AttachmentDevice.Provider value={device}>
-      <div className="flex h-full flex-col" style={columnStyle}>
-        <SessionHeader session={session} device={device} deviceName={deviceName} canOperate={canOperate} reserved={headerReserve(areaWidth, reserved)} />
+      <div className="flex h-full" style={columnStyle}>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <SessionHeader session={session} device={device} deviceName={deviceName} canOperate={canOperate} reserved={headerReserve(areaWidth, reserved)} compact={panelWidth > 0} />
         {/* Wide screens: an opened subagent docks on the right and the chat makes room; narrow ones overlay the timeline. */}
-        <div ref={area} className="relative flex min-h-0 flex-1" {...drop.bind}>
+        <div ref={area} className="relative flex min-h-0 flex-1" {...{ [SELECTION_SCOPE_ATTRIBUTE]: "" }} {...drop.bind}>
+          <SelectionMenu onQuote={canOperate ? (text) => quoteTarget.current?.(text) : null} />
           <DropOverlay visible={drop.dragging} />
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="relative min-h-0 flex-1">
@@ -175,11 +190,15 @@ export function SessionView({ device, sessionId }: { device: string; sessionId: 
                 </div>
               </div>
             </div>
-            <Composer session={session} device={device} deviceName={deviceName} canOperate={canOperate} draft={draft} attachable={attachable} />
+            <Composer session={session} device={device} deviceName={deviceName} canOperate={canOperate} draft={draft} attachable={attachable} quoteTarget={quoteTarget} />
           </div>
           <SubagentDockSpacer width={reserved} />
           {dockWidth !== null && pane}
         </div>
+      </div>
+      <AnimatePresence initial={false}>
+        {panelWidth > 0 && <SessionInfoPanel key="details" session={session} device={device} deviceName={deviceName} canOperate={canOperate} width={panelWidth} />}
+      </AnimatePresence>
       </div>
       </AttachmentDevice.Provider>
     </SubagentMorphEpoch.Provider>
@@ -215,101 +234,73 @@ function OlderEventsButton({ device, sessionId, scroller }: { device: string; se
   );
 }
 
+/**
+ * Title of the session. Narrower windows also carry its details and controls here; from the details-column
+ * breakpoint (`compact`) they live in SessionInfoPanel and the header keeps only the title.
+ */
 function SessionHeader({
   session,
   device,
   deviceName,
   canOperate,
   reserved,
+  compact,
 }: {
   session: SessionSummary;
   device: string;
   deviceName: string | null;
   canOperate: boolean;
   reserved: number;
+  compact: boolean;
 }) {
-  const { push } = useToasts();
-  const [stopping, setStopping] = useState(false);
-  const stoppable = session.live || ["starting", "running", "waiting_input", "waiting_permission", "deferred"].includes(session.status);
-  const stop = async () => {
-    setStopping(true);
-    try {
-      await rpc(device, "sessions.stop", { sessionId: session.id });
-      push("info", "Oturum durduruldu");
-    } catch (err) {
-      push("error", err instanceof Error ? err.message : "Durdurulamadı");
-    } finally {
-      setStopping(false);
-    }
-  };
   return (
     <header className="relative z-20 border-b border-white/[0.05] bg-harbor-900/30 backdrop-blur-xl">
       <div data-tauri-drag-region className="h-[38px]" />
       <div className="flex">
         <div className="session-column flex min-w-0 items-start gap-4 pb-4">
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2.5">
-              <StatusDot tone={STATUS_TONE[session.status]} />
-              <h1 className="truncate font-display text-[20px] font-semibold tracking-tight">{session.name}</h1>
-              <Chip tone={ATTENTION.has(session.status) ? "beacon" : session.status === "error" ? "rose" : session.status === "running" ? "jade" : "neutral"}>{STATUS_LABEL[session.status]}</Chip>
-              <EnvironmentPicker session={session} device={device} canOperate={canOperate} />
+            <div className="flex min-h-8 items-center gap-2.5">
+              <StatusDot tone={sessionTone(session)} />
+              <h1 className="min-w-0 truncate font-display text-[20px] font-semibold tracking-tight" title={session.name}>
+                {session.name}
+              </h1>
+              {!compact && <StatusChip session={session} />}
+              {!compact && <SessionResult session={session} />}
+              {!compact && <EnvironmentPicker session={session} device={device} canOperate={canOperate} />}
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-500">
-              {deviceName && <span className="text-harbor-300">{deviceName}</span>}
-              <span className="max-w-[420px] truncate font-mono text-[11.5px]" title={session.cwd}>
-                {session.cwd}
-              </span>
-              {session.model && <span>{session.model}</span>}
-              <span title={formatDateTime(session.createdAt)}>başladı {timeAgo(session.createdAt)}</span>
-              <span className="flex items-center gap-1 tabular-nums" title="İstemci tarafında hesaplanan tahmin; abonelikte fatura değildir">
-                <Gauge className="size-3.5" />≈{formatCost(session.costUsd)} · {formatTokens(session.inputTokens)}↓ {formatTokens(session.outputTokens)}↑
-              </span>
-              {session.labels.map((label) => (
-                <span key={label} className="flex items-center gap-1 text-ink-400">
-                  <Tag className="size-3" />
-                  {label}
+            {!compact && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-500">
+                {deviceName && <span className="text-harbor-300">{deviceName}</span>}
+                <span className="max-w-[420px] truncate font-mono text-[11.5px]" title={session.cwd}>
+                  {session.cwd}
                 </span>
-              ))}
-            </div>
-          </div>
-          <div className="flex shrink-0 flex-col items-end gap-2">
-            {stoppable && canOperate && (
-              <Button variant="danger" icon={Square} loading={stopping} onClick={() => void stop()}>
-                Durdur
-              </Button>
+                {session.model && <span>{session.model}</span>}
+                <span title={formatDateTime(session.createdAt)}>başladı {timeAgo(session.createdAt)}</span>
+                <span className="flex items-center gap-1 tabular-nums" title={COST_HINT}>
+                  <Gauge className="size-3.5" />≈{formatCost(session.costUsd)} · {formatTokens(session.inputTokens)}↓ {formatTokens(session.outputTokens)}↑
+                </span>
+                {session.labels.map((label) => (
+                  <span key={label} className="flex items-center gap-1 text-ink-400">
+                    <Tag className="size-3" />
+                    {label}
+                  </span>
+                ))}
+              </div>
             )}
-            {canOperate && <SessionControls session={session} device={device} />}
           </div>
+          {canOperate && (
+            <div className="flex shrink-0 flex-col items-end gap-2">
+              <div className="flex items-center gap-2">
+                <MarkDoneButton session={session} device={device} />
+                {!compact && <StopButton session={session} device={device} />}
+              </div>
+              {!compact && <SessionControls session={session} device={device} />}
+            </div>
+          )}
         </div>
         <SubagentDockSpacer width={reserved} />
       </div>
     </header>
-  );
-}
-
-/** Model and working mode of this session: applied live to a running process, and kept for resumes. */
-function SessionControls({ session, device }: { session: SessionSummary; device: string }) {
-  const { push } = useToasts();
-  const configure = async (change: { model?: string | null; permissionMode?: PermissionMode }, label: string) => {
-    try {
-      await rpc(device, "sessions.configure", { sessionId: session.id, ...change });
-      push("success", session.live ? `${label} hemen uygulandı` : `${label} bir sonraki mesajda uygulanacak`);
-    } catch (err) {
-      push("error", err instanceof Error ? err.message : "Değiştirilemedi");
-    }
-  };
-  const mode = (PERMISSION_MODES.some((option) => option.value === session.permissionMode) ? session.permissionMode : "default") as PermissionMode;
-  return (
-    <div className="flex items-center gap-2">
-      <ModelPicker size="sm" value={session.model ?? ""} onChange={(next) => void configure({ model: next || null }, "Model")} />
-      <Select
-        label="Çalışma modu"
-        value={mode}
-        options={PERMISSION_MODES}
-        onChange={(next) => void configure({ permissionMode: next }, "Çalışma modu")}
-        className="h-7 text-[12px]"
-      />
-    </div>
   );
 }
 
@@ -435,7 +426,7 @@ const PLACEHOLDER: Record<SendMode, string> = {
   resume: "Mesaj yaz; oturum geçmişiyle birlikte kaldığı yerden devam eder…",
 };
 
-function Composer({ session, device, deviceName, canOperate, draft, attachable }: {
+function Composer({ session, device, deviceName, canOperate, draft, attachable, quoteTarget }: {
   session: SessionSummary;
   device: string;
   deviceName: string | null;
@@ -443,6 +434,7 @@ function Composer({ session, device, deviceName, canOperate, draft, attachable }
   draft: AttachmentDraft;
   /** The device's engine keeps attachments and this device may write to the session. */
   attachable: boolean;
+  quoteTarget: QuoteTarget;
 }) {
   const { push } = useToasts();
   const [text, setText] = useState("");
@@ -454,9 +446,26 @@ function Composer({ session, device, deviceName, canOperate, draft, attachable }
     [canOperate, device, deviceName, session.profileId, session.cwd],
   );
   const palette = useCommandPalette({ text, setText, field, sources });
+  // A quote lands under the draft and the caret waits below it for the reply.
+  useEffect(() => {
+    quoteTarget.current = (picked) => {
+      setText((draftText) => quoteInto(draftText, picked));
+      requestAnimationFrame(() => {
+        const element = field.current;
+        if (!element) return;
+        element.focus();
+        element.setSelectionRange(element.value.length, element.value.length);
+        element.scrollTop = element.scrollHeight;
+      });
+    };
+    return () => {
+      quoteTarget.current = null;
+    };
+  }, [quoteTarget]);
   const onPaste = usePasteAttachments(draft, attachable);
   const mode = sendMode(session);
   const placeholder = !canOperate ? "Bu cihazda salt okunur yetkin var." : session.awaitingReply && mode !== "queue" ? "Cevabını yaz…" : PLACEHOLDER[mode];
+  useAutoGrow(field, text, placeholder, COMPOSER_MAX_HEIGHT);
   const button =
     mode === "queue"
       ? { label: "Sıraya al", icon: ListPlus }
@@ -506,7 +515,7 @@ function Composer({ session, device, deviceName, canOperate, draft, attachable }
           <TextArea
             ref={field}
             onPaste={onPaste}
-            rows={Math.min(8, Math.max(1, text.split("\n").length))}
+            rows={1}
             value={text}
             disabled={!canOperate}
             onChange={(event) => {
@@ -516,7 +525,8 @@ function Composer({ session, device, deviceName, canOperate, draft, attachable }
             onSelect={palette.trackCaret}
             onKeyDown={onKeyDown}
             placeholder={placeholder}
-            className={`max-h-48 min-h-[42px] disabled:opacity-50 ${session.awaitingReply || mode === "answer_card" ? "border-beacon-400/50 shadow-[0_0_0_3px_rgba(255,169,92,0.12)]" : ""}`}
+            // Block, so the field's bottom edge meets the send button's instead of sitting on a text baseline.
+            className={`block min-h-[42px] disabled:opacity-50 ${session.awaitingReply || mode === "answer_card" ? "border-beacon-400/50 shadow-[0_0_0_3px_rgba(255,169,92,0.12)]" : ""}`}
           />
           <CommandPalette controller={palette} placement="above" showProfile={false} />
         </div>

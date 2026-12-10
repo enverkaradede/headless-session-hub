@@ -28,12 +28,14 @@ Errors use the body `{ "error": { "code", "message" } }`:
 | `GET /v1/sessions/:id` | – | `SessionSummary` |
 | `PATCH /v1/sessions/:id` | `{ name?, labels?, environment? }` | `SessionSummary` |
 | `POST /v1/environments/resolve` | `{ cwd, environment }` | `{ name, defined, variables }`: the variables of that environment of the project holding `cwd`, secrets included (see [Environments](#environments)) |
+| `GET /v1/runs/defaults` | – | `{ permissionMode }`: the app's default working mode; `hubctl run` passes it to a run that sets none |
 | `GET /v1/sessions/:id/timeline` | `?after=<seq>` pages forward; `?before=<seq>` returns the newest events below that seq (oldest first) | `TimelineEvent[]` |
 | `GET /v1/sessions/:id/requests` | – | `PendingRequest[]` |
 | `POST /v1/sessions/:id/answer` | `{ requestId, answer }` | `PendingRequest` |
 | `POST /v1/sessions/:id/message` | `{ text }` | `SessionSummary`; never refused for being busy (see [Messages](#messages)) |
 | `POST /v1/sessions/:id/resume` | `{ text? }` | as `message`, default text "Continue where you left off." |
 | `POST /v1/sessions/:id/stop` | – | `SessionSummary`; also drops queued messages |
+| `POST /v1/sessions/:id/acknowledge` | – | `SessionSummary`; marks the session reviewed ("Tamamlandı"): `needsReview` turns false until a turn ends again |
 | `POST /v1/sessions/:id/queue/send` | – | `SessionSummary`; resumes with the queued messages now |
 | `DELETE /v1/sessions/:id/queue` | – | `SessionSummary`; drops queued messages without sending them |
 | `POST /v1/hooks` | used by `hubctl hook` | hook decision |
@@ -148,6 +150,12 @@ Session and request ids accept unique prefixes (e.g. `3f2a`).
 `hubctl run` also tells the model to end with one clear question when it needs you, because `-p` runs
 have no AskUserQuestion tool. Merge or skip this with `--no-question-hint`. With `--output-format json`
 or `stream-json`, it forwards the final result's cost and usage to the hub; output passes through unchanged.
+
+A run that chooses no working mode gets the app's default (Settings → Davranış), as sessions started in the
+app do. Without it `claude -p` starts in its own mode and every permission waits for you. A run chooses one
+with `--permission-mode` or `--dangerously-skip-permissions`, or with `permissions.defaultMode` in a
+`--settings` it passes, in the project's `.claude/settings.json` / `settings.local.json` (up to the repository
+root) or in the user's `settings.json`; `"default"` there counts as no choice.
 
 ### Environments
 

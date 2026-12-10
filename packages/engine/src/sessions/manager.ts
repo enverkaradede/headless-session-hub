@@ -51,6 +51,8 @@ const DAY_MS = 24 * 60 * MINUTE_MS;
 const ATTACHMENTS_AFTER_ANSWER = "Attached to my answer above:";
 /** The answer an open card gets from a message that is only files. */
 const FILES_ONLY_ANSWER = "See the files I attached next.";
+/** A session in these is at work; leaving them ends a turn. */
+const WORKING_STATUSES: ReadonlySet<SessionStatus> = new Set(["starting", "running"]);
 
 /** A session's queue as messages: texts with their attachments (rows from before attachments have none). */
 function queuedOf(row: SessionRow): OutgoingMessage[] {
@@ -255,6 +257,7 @@ export class SessionManager {
       queuedAttachments: [],
       environment: environment?.name ?? null,
       environmentSource: environment ? "declared" : null,
+      needsReview: false,
       launch,
     };
     await this.preflight(profile, actor, row.id);
@@ -304,15 +307,22 @@ export class SessionManager {
     }
     // Read again after the awaits above: another message may have changed the queue meanwhile.
     const row = this.requireRow(sessionId);
-    if (this.live.has(sessionId)) return this.enqueue(sessionId, message);
+    // A message that starts a turn clears the review as the session goes back to work (see `patch`); one that
+    // only waits in the queue or answers an external run's card marks it seen once it is accepted.
+    if (this.live.has(sessionId)) {
+      this.enqueue(sessionId, message);
+      return this.markSeen(sessionId);
+    }
     if (row.origin === "hook" && !this.externalRunSettled(row)) {
       // An external claude -p process takes a permission answer but never a file: the text answers the card and
       // the files wait in the queue for the resume.
       if (this.supersedeOpenRequests(sessionId, cardAnswer, actor)) {
         this.appendUserMessage(sessionId, { text, attachments: [] });
-        return attachments.length > 0 ? this.enqueue(sessionId, { text: "", attachments }) : this.get(sessionId);
+        if (attachments.length > 0) this.enqueue(sessionId, { text: "", attachments });
+        return this.markSeen(sessionId);
       }
-      return this.enqueue(sessionId, message);
+      this.enqueue(sessionId, message);
+      return this.markSeen(sessionId);
     }
     return this.resumeWith(row, [...queuedOf(row), message], actor);
   }
@@ -465,7 +475,8 @@ export class SessionManager {
       if (request.state === "open" || request.state === "deferred") this.cancelRequest(request, actor.id);
     }
     const live = this.live.get(sessionId);
-    this.patch(sessionId, { status: "done", endReason: "stopped_by_user", queuedMessages: [], queuedAttachments: [] });
+    // The owner ended it: nothing left to look at, whatever the session was asking.
+    this.patch(sessionId, { status: "done", endReason: "stopped_by_user", queuedMessages: [], queuedAttachments: [], needsReview: false });
     if (live) {
       live.stopping = true;
       live.idleTimer?.cancel();
@@ -527,7 +538,7 @@ export class SessionManager {
     const pending = this.deps.store.sessionsWithPendingRequests();
     return this.deps.store
       .sessionsInactiveSince(cutoff)
-      .filter((row) => !this.live.has(row.id) && !RETAINED_STATUSES.includes(row.status) && !pending.has(row.id));
+      .filter((row) => !this.live.has(row.id) && !RETAINED_STATUSES.includes(row.status) && !pending.has(row.id) && !row.needsReview);
   }
 
   expiredCount(days: number): { count: number } {
@@ -622,7 +633,8 @@ export class SessionManager {
     for (const row of this.deps.store.sessionsWithStatus(LIVE_STATUSES)) {
       if (row.origin === "hook") continue; // hook sessions belong to external processes and report their own end
       if (row.awaitingReply) continue; // a plain-text question survives restarts; the reply resumes the session
-      this.deps.store.updateSession(row.id, { status: "error", endReason: "engine_restart", errorMessage: "Session Hub restarted while this session was running." });
+      // Written directly (nothing listens yet), so the review `patch` would ask for is set here.
+      this.deps.store.updateSession(row.id, { status: "error", endReason: "engine_restart", errorMessage: "Session Hub restarted while this session was running.", needsReview: true });
     }
     for (const request of this.deps.store.requestsInState("open")) {
       const row = this.deps.store.getRequest(request.id);
@@ -657,7 +669,7 @@ export class SessionManager {
    * seen on a later hook). They are not activity: a run that ended hours ago must not jump to the top of the
    * list as if it had just spoken.
    */
-  compatAnnotate(sessionId: string, patch: Partial<Pick<SessionRow, "inputTokens" | "outputTokens" | "model" | "environment" | "environmentSource">>): void {
+  compatAnnotate(sessionId: string, patch: Partial<Pick<SessionRow, "inputTokens" | "outputTokens" | "model" | "environment" | "environmentSource" | "permissionMode" | "launch">>): void {
     this.deps.store.updateSession(sessionId, patch);
     this.emitSession(sessionId);
   }
@@ -957,7 +969,10 @@ export class SessionManager {
     const label = request.kind === "question" ? (request.questions?.[0]?.question ?? title) : `${request.toolName}: ${previewToolInput(request.toolName, request.input).split("\n")[0] ?? ""}`;
     this.appendTimeline(request.sessionId, "request_opened", label, { toolName: request.toolName, toolUseId: request.toolUseId, data: { requestId: request.id, kind: request.kind } });
     this.deps.bus.emit({ type: "request.upsert", request: this.publicRequest(request) });
+    // Every new card asks again, also one that opens while an earlier card was set aside with "Tamamlandı".
+    this.deps.store.updateSession(request.sessionId, { needsReview: true });
     this.refreshWaitingStatus(request.sessionId);
+    this.emitSession(request.sessionId);
     const session = this.get(request.sessionId);
     this.deps.bus.emit({ type: "notify", title: `${session.name} needs you`, body: truncateText(label, 200), sessionId: request.sessionId });
     this.deps.lifecycle.lifecycle("session.waiting", session, label);
@@ -1177,8 +1192,41 @@ export class SessionManager {
   }
 
   private patch(sessionId: string, patch: Partial<SessionRow>): void {
-    this.deps.store.updateSession(sessionId, { ...patch, lastActivityAt: this.deps.clock.now() });
+    // A new turn supersedes the last one's review (it shows as work meanwhile); its own end asks again.
+    const review = this.turnEnded(sessionId, patch) ? { needsReview: true } : patch.status !== undefined && WORKING_STATUSES.has(patch.status) ? { needsReview: false } : {};
+    this.deps.store.updateSession(sessionId, { ...patch, ...review, lastActivityAt: this.deps.clock.now() });
     this.emitSession(sessionId);
+  }
+
+  /**
+   * Whether this change ends a turn: the session leaves work for anything else (an answer, a question, a
+   * permission card, a block, an error, a limit). The owner then has something to look at until they mark it
+   * "Tamamlandı". A stop the owner asked for is not news to them.
+   */
+  private turnEnded(sessionId: string, patch: Partial<SessionRow>): boolean {
+    if (patch.status === undefined || WORKING_STATUSES.has(patch.status) || patch.endReason === "stopped_by_user") return false;
+    const before = this.deps.store.getSession(sessionId)?.status;
+    return before !== undefined && WORKING_STATUSES.has(before);
+  }
+
+  /** The owner wrote to the session: what it last did has been seen. */
+  private markSeen(sessionId: string): SessionSummary {
+    if (this.deps.store.getSession(sessionId)?.needsReview) {
+      this.deps.store.updateSession(sessionId, { needsReview: false });
+      this.emitSession(sessionId);
+    }
+    return this.get(sessionId);
+  }
+
+  /** The owner marked the session "Tamamlandı": reviewed until a turn ends again. Not activity, so the list keeps its order. */
+  acknowledge(sessionId: string, actor: Actor): SessionSummary {
+    const row = this.requireRow(sessionId);
+    if (row.needsReview) {
+      this.deps.store.updateSession(sessionId, { needsReview: false });
+      this.audit(actor, "session.acknowledge", sessionId, null, `status=${row.status}`);
+      this.emitSession(sessionId);
+    }
+    return this.get(sessionId);
   }
 
   private emitSession(sessionId: string): void {
