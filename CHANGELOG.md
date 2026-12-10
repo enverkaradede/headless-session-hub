@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0 — 2026-12-10
+
+- **"Tamamlandı".** Bir oturumun turu bittiğinde (cevap verdi, soru sordu, izin istedi, bloklandı, hata verdi) oturum sen bakana kadar işaretli kalıyor: soru bekleyenler turuncu, biten turlar sabit yeşil ve "İncele" etiketli. Başlığın sağ üstündeki "Tamamlandı" ile ya da listede satırın üstüne gelince çıkan ✓ ile kapatılınca griye dönüyor; yeni bir tur bitince yeniden işaretleniyor. Oturuma mesaj yazmak ya da durdurmak da baktın sayılıyor. Soru bekleyen bir oturumu "Tamamlandı" yapmak soruyu açık bırakıp oturumu griye çeviriyor.
+- Listede "İncele" filtresi kaç turun bakılmayı beklediğini gösteriyor; soru bekleyenler en üstte, ardından incelenecekler. İncelenmemiş oturumlar arşive düşmüyor ve saklama süresiyle silinmiyor.
+- **Sonuç etiketi.** Son mesajı `RESULT: pass | …` gibi başlayan oturumların yanında PASS, FAIL, BLOCKED ya da SKIPPED etiketi görünüyor.
+- Ayarlar → Davranış'ta "Tur bitince bildir": tur bitince ya da hata verince gelen masaüstü bildirimi kapatılabiliyor. Soru ve izin bildirimleri her zaman geliyor.
+- **Geniş ekran.** 1820 px'ten geniş pencerede oturumun durumu, ortamı, modeli, çalışma modu, klasörü, maliyeti ve etiketleri sağdaki bir sütuna taşınıyor; başlıkta yalnızca oturumun adı kalıyor. Sohbet 1600 px'e kadar genişliyor, uzun paragraflar okunur genişlikte kalıyor.
+- **Seçip alıntılama.** Sohbetteki metinler seçilebiliyor. Seçince çıkan menüden "Alıntıla" seçili metni mesaj kutusuna alıntı olarak ekliyor, "Kopyala" panoya alıyor.
+- **Çalışma modu.** Skill'lerin `hubctl run` ile başlattığı oturumlar artık "Sor (manuel)"a düşmüyor: çalışmaya uygulamadaki varsayılan mod (Otomatik) veriliyor. Komut ya da Claude ayarları kendi modunu seçiyorsa ona dokunulmuyor. Hub da modu oturumun ilk olayında değil, Claude'un modu bildirdiği ilk olayda öğreniyor; "Devam ettir" doğru modla açılıyor.
+- Mesaj kutusu yazdıkça büyüyor, belli bir yükseklikten sonra kaydırılıyor. Dar pencerede yer tutucu metin yüzünden kaydırma çubuğu çıkmıyor.
+- "İzin bekliyor", "Ortam yok" gibi etiketler geniş ekranda iki satıra bölünmüyor.
+- macOS'ta üzerine gelince beliren düğmeler kaybolduktan sonra arka planda kalan renksiz kare düzeltildi.
+
 ## 0.5.0 — 2026-12-08
 
 - **Ekler.** Mesaja ve yeni oturuma ekran görüntüsü, görsel, PDF ya da metin dosyası (log, kod, not) eklenebiliyor: ataş düğmesiyle, yapıştırarak ya da sohbetin herhangi bir yerine sürükleyip bırakarak. Raycast gibi pano yöneticilerinin yapıştırdığı görsel yolları da dosyanın kendisi olarak ekleniyor. Claude görselleri ve PDF'leri doğrudan görüyor.
